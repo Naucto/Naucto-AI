@@ -82,6 +82,20 @@ See `vendor/README.md` and the Frontend engine's `pack:node` command to update i
    `Origin` header are refused: browsers never talk to this endpoint. A credential the service does
    not recognise is refused rather than answered with the machine's own.
 
+### Browser authorization on a shared preview
+
+Set `NAUCTO_MCP_PUBLIC_URL` to the exact HTTPS URL of `/mcp` on the shared server.
+Add that URL as a Streamable HTTP MCP server in a native client supporting
+dynamic registration and S256 PKCE with a loopback callback. The client's
+browser opens Naucto's confirmation page. Approve the connection in Naucto,
+return to that tab and select **Continue after approval**. The client receives
+a one-time authorization code and exchanges it for its own Naucto tokens.
+Use **Settings → Assistants** to revoke the connection.
+
+Client registrations and refresh-token bindings are held in memory for this
+preview. After a server restart, remove and re-add the MCP server in the client
+if it keeps its old registration. The device-code command above still works.
+
 ## Tools
 
 | Tool | Does |

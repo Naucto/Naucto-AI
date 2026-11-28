@@ -9,6 +9,7 @@ import * as Y from 'yjs';
 import { aiContext, decodeState, EditableGame, encodeState } from '@naucto/engine/headless';
 import { applyOperations } from './apply.js';
 import { readTokens, TokenSource } from './credentials.js';
+import { browserOAuth } from './browser-oauth.js';
 import { differences, mergeSaves } from './merge.js';
 import { configured, generate, generationSchema, GenerationQueue, type Ledger, providersFromEnv } from './generation.js';
 import { draftLevel, platformReachable } from './levels.js';
@@ -121,6 +122,9 @@ const providers = providersFromEnv(process.env);
 const queue = new GenerationQueue((input, signal) => generate(input, signal, providers), Number(process.env.NAUCTO_GENERATION_CONCURRENCY ?? 2));
 
 export const app = express();
+const publicMcpUrl = process.env.NAUCTO_MCP_PUBLIC_URL;
+const oauth = publicMcpUrl ? browserOAuth(new URL(publicMcpUrl), backend) : null;
+if (oauth) app.use(oauth.router);
 // Recordings for transcribe_audio arrive base64-encoded.
 app.use(express.json({ limit: '24mb' }));
 
@@ -150,6 +154,7 @@ app.post('/mcp', async (req, res) => {
   const sent = req.headers.authorization?.match(/^Bearer (naucto_at_[a-f0-9]{64})$/)?.[1];
   if (sent) return serve(req, res, sent, { session, hint, remembered: selectionFor(sent, session) });
   if (req.headers.authorization) {
+    if (oauth) res.set('WWW-Authenticate', oauth.challenge + ', error="invalid_token"');
     res.status(401).json({ error: 'Unrecognised credential' });
     return;
   }
@@ -170,6 +175,7 @@ app.post('/mcp', async (req, res) => {
     // Remembered under one name for this machine: the access token itself changes every hour.
     return serve(req, res, token, { session, hint, remembered: selectionFor(LOCAL, session) || assistantProject }, LOCAL);
   }
+  if (oauth) res.set('WWW-Authenticate', oauth.challenge);
   res.status(401).json({ error: 'Not connected: run `npm run login`, or send `Authorization: Bearer naucto_at_…`' });
 });
 
@@ -242,6 +248,7 @@ async function serve(
       project = '';
       chooseReason = 'The project this session was working on is no longer one this key reaches.';
     } else if (!/several projects|more than one/i.test(message)) {
+      if (oauth) res.set('WWW-Authenticate', oauth.challenge + ', error="invalid_token"');
       res.status(401).json({ error: message || 'AI connection expired or revoked' });
       return;
     } else {

@@ -5,6 +5,7 @@ services:
     build: .
     restart: unless-stopped
     environment:
+      NAUCTO_MCP_PUBLIC_URL: ${NAUCTO_MCP_PUBLIC_URL:-}
       NAUCTO_BACKEND_URL: ${NAUCTO_BACKEND_URL:-http://backend:3000}
       # The Host headers answered. Behind a proxy that forwards as localhost (a preview), the default
       # fits; a public deployment sets its exact host:port.
