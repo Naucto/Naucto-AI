@@ -1,19 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  adjacency, catalogStatus, type Context, designSfx, netPermissionExpectation, netPermissionRows, operationSchema, netReferencedPaths, netUndeclaredUsages, placeSection,
-  saveSchema, reachable, resolveFlags, resolveRoles, sha, tileHash, varyPattern,
+  type Context, designSfx, netPermissionExpectation, netPermissionRows, operationSchema, netReferencedPaths, netUndeclaredUsages,
+  saveSchema, reachable, resolveFlags, varyPattern,
 } from '../src/native.js';
 
 function context(): Context {
   const pixels = '0'.repeat(128 * 128).split('');
   pixels[8] = '3';
   return {
-    palette: [], code: [], samples: [], instruments: {}, patterns: {}, songs: {}, sfx: {}, levels: {},
+    palette: [], code: [], samples: [], instruments: {}, patterns: {}, songs: {}, sfx: {},
     sheets: [{ id: '0', name: 'sprites', width: 128, height: 128, base: 0, pixels: pixels.join('') }],
     maps: [{ id: '0', name: 'map', width: 8, height: 4, tiles: [1, 2, 0, 0, 0, 0, 0, 0, ...new Array(24).fill(0)] }],
-    catalog: {},
-    locks: { spawn: { target: 'map', resourceId: '0', x: 4, y: 0, width: 1, height: 1 } },
   };
 }
 
@@ -29,33 +27,14 @@ test('AI saves cannot smuggle approval or unknown editing commands', () => {
   assert.equal(saveSchema.safeParse({ ...base, operations: [{ kind: 'applyYjsUpdate', data: 'x' }] }).success, false);
 });
 
-test('catalog entries go stale when their artwork changes', () => {
-  const c = context();
-  const tile = new Uint8Array(64); tile[0] = 3;
-  c.catalog.grass = { kind: 'tile', resourceId: '0', x: 8, y: 0, width: 8, height: 8, contentHash: sha(tile) };
-  assert.equal(catalogStatus(c)[0]?.stale, false);
-  c.sheets[0]!.pixels = '0'.repeat(128 * 128);
-  assert.equal(catalogStatus(c)[0]?.stale, true);
-});
-
-test('a placed section skips locked cells and cites current tiles', () => {
-  const c = context();
-  c.catalog.pair = { kind: 'section', resourceId: '0', x: 0, y: 0, width: 2, height: 1, contentHash: tileHash([1, 2]) };
-  const placed = placeSection(c, 'pair', '0', 3, 0);
-  assert.deepEqual(placed.skippedLockedCells, [[4, 0]]);
-  assert.deepEqual(placed.operation.changes, [{ x: 3, y: 0, before: 0, sprite: 1 }]);
-  assert.throws(() => placeSection(c, 'pair', '0', 7, 0), /fit/);
-});
-
-test('role resolution requires a catalogued tile per role and reports adjacency', () => {
-  const c = context();
-  const tile = new Uint8Array(64); tile[0] = 3;
-  c.catalog.water = { kind: 'tile', resourceId: '0', x: 8, y: 0, connects: { e: ['water'], w: ['water'] } };
-  c.catalog.grass = { kind: 'tile', resourceId: '0', x: 0, y: 0, connects: { e: ['grass'], w: ['grass'] } };
-  assert.throws(() => resolveRoles(c, [['floor']], {}), /No catalog tile/);
-  const resolved = resolveRoles(c, [['floor', 'wall']], { floor: 'water', wall: 'grass' });
-  assert.equal(resolved.adjacency.issueCount, 1);
-  assert.equal(adjacency(c, ['water', 'water'], 2, 1).issueCount, 0);
+test('a working save holds only the project: no catalog, lock or level notes', () => {
+  const tiles = { kind: 'tiles', mapId: '0', changes: [{ x: 0, y: 0, before: 0, sprite: 3 }] };
+  assert.equal(operationSchema.safeParse(tiles).success, true);
+  assert.equal(operationSchema.safeParse({ ...tiles, changes: [{ x: 0, y: 0, before: 0, assetId: 'grass' }] }).success, false);
+  assert.equal(operationSchema.safeParse({ kind: 'catalog', before: null, after: null }).success, false);
+  const map = { kind: 'create_map', id: '7b1e4c1c-6f1e-4b8e-9b3c-2f7a7e1d9c11', name: 'Cave', width: 2, height: 1, sprites: [3, 0] };
+  assert.equal(operationSchema.safeParse(map).success, true);
+  assert.equal(operationSchema.safeParse({ ...map, description: 'x', profile: 'platformer' }).success, false);
 });
 
 test('SFX designs stay in range and give distinct variations', () => {

@@ -51,7 +51,7 @@ export function platformReachable(solid: boolean[][], start: [number, number], g
   return { reachable: false, reason: queue.length >= 4096 ? 'Search budget exhausted (inconclusive)' : 'No path found under this bounded reference profile', profile: 'tile-platformer-v1', explored: queue.length };
 }
 
-/** Reproducible topology scaffold; caller resolves semantic roles to catalog tiles. */
+/** Reproducible topology scaffold; the caller picks a sprite number for each semantic role. */
 export function draftLevel(width: number, height: number, seed: number, profile: 'top-down' | 'platformer') {
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 8 || height < 8 || width > 128 || height > 64) throw new Error('Level size must be 8–128 by 8–64');
   let state = seed >>> 0 || 1;
@@ -77,5 +77,5 @@ export function draftLevel(width: number, height: number, seed: number, profile:
       for (let dx = 0; dx < 3; dx++) grid[y]![x + dx] = 'solid';
     }
   }
-  return { profile, seed, width, height, roles: grid, notice: 'Draft topology only. Resolve roles to confirmed catalog assets, preserve locked regions, and submit a tiles proposal. Gameplay validation needs the matching movement/collision profile.' };
+  return { profile, seed, width, height, roles: grid, notice: 'Draft topology only. Pick a sprite number for each role (render_sheet shows them) and save a create_map or tiles operation. Gameplay validation needs the matching movement/collision profile.' };
 }

@@ -14,8 +14,8 @@ import { differences, mergeSaves } from './merge.js';
 import { draftLevel, platformReachable } from './levels.js';
 import { convertMidi, readMidi } from '@naucto/engine/sound';
 import {
-  adjacency, catalogStatus, type Context, designSfx, mapRegion, NET_CLIENT_READ, NET_CLIENT_WRITE, netPermissionExpectation, netPermissionRows, netUndeclaredUsages, placeSection,
-  saveSchema, reachable, resolveFlags, resolveRoles, SFX_KINDS, sha, sheetRegion, tileHash, varyPattern,
+  type Context, designSfx, mapRegion, NET_CLIENT_READ, NET_CLIENT_WRITE, netPermissionExpectation, netPermissionRows, netUndeclaredUsages,
+  saveSchema, reachable, resolveFlags, SFX_KINDS, sha, sheetRegion, tileHash, varyPattern,
 } from './native.js';
 import { Canvas, gridPicture, image, sideBySide, stacked, tiled } from './render.js';
 import {
@@ -350,9 +350,6 @@ async function serve(
       code: c.code.map(f => ({ id: f.id, name: f.name, lines: f.text.split('\n').length, characters: f.text.length })),
       sheets: c.sheets.map(s => ({ id: s.id, name: s.name, width: s.width, height: s.height, firstSprite: s.base })),
       maps: c.maps.map((m, i) => ({ id: m.id, name: m.name, width: m.width, height: m.height, luaIndex: i + 1, placedTiles: m.tiles.filter(Boolean).length })),
-      levels: c.levels,
-      locks: Object.values(c.locks),
-      catalogEntries: Object.keys(c.catalog).length,
       instruments: Object.keys(c.instruments),
       patterns: Object.keys(c.patterns),
       songs: Object.keys(c.songs),
@@ -375,7 +372,7 @@ async function serve(
   });
 
   server.registerTool('read_sheet_region', {
-    description: 'Palette indices of a sheet region, row-major, with the SHA-256 fingerprint catalog entries use. Pixels, not sprite cells; at most 64×64.',
+    description: 'Palette indices of a sheet region, row-major, with its SHA-256 fingerprint. Pixels, not sprite cells; at most 64×64.',
     inputSchema: { source: saveSourceSchema.default('draft'), sheetId: z.string(), x: z.number().int().min(0), y: z.number().int().min(0), width: z.number().int().min(1).max(64), height: z.number().int().min(1).max(64) },
     annotations: read,
   }, async ({ source, sheetId, x, y, width, height }) => {
@@ -386,7 +383,7 @@ async function serve(
   });
 
   server.registerTool('read_map_region', {
-    description: 'Sprite numbers of a map region, row-major (0 = empty), with the fingerprint section entries use. At most 128×64.',
+    description: 'Sprite numbers of a map region, row-major (0 = empty), with its fingerprint. At most 128×64.',
     inputSchema: { source: saveSourceSchema.default('draft'), mapId: z.string(), x: z.number().int().min(0), y: z.number().int().min(0), width: z.number().int().min(1).max(128), height: z.number().int().min(1).max(64) },
     annotations: read,
   }, async ({ source, mapId, x, y, width, height }) => {
@@ -428,15 +425,6 @@ async function serve(
       declaredButUnmentioned: rows.filter(row => !row['referencedInCode']).map(row => row['path']),
       usedButUndeclared: netUndeclaredUsages(c),
     });
-  });
-
-  server.registerTool('read_catalog', {
-    description: `The project's asset catalog. \`stale: true\` means the artwork changed since it was catalogued: do not rely on it until a person refreshes it. Semantics other than "unconfirmed" were set by people. ${UNTRUSTED}`,
-    inputSchema: { kind: z.enum(['sprite', 'tile', 'animation', 'section', 'music', 'sfx']).optional(), tag: z.string().optional() },
-    annotations: read,
-  }, async ({ kind, tag }) => {
-    const entries = catalogStatus((await context()).content);
-    return text(entries.filter(e => (!kind || e.kind === kind) && (!tag || (Array.isArray(e.tags) && e.tags.includes(tag)))));
   });
 
   server.registerTool('read_save', {
@@ -547,29 +535,11 @@ async function serve(
     }
   })));
 
-  server.registerTool('place_section', {
-    description: 'Build a tiles operation that stamps a catalogued map section at (x, y) on a map. Locked cells are skipped and listed. Returns an operation to submit; writes nothing.',
-    inputSchema: { sectionId: z.string(), mapId: z.string(), x: z.number().int().min(0), y: z.number().int().min(0) },
-    annotations: read,
-  }, async ({ sectionId, mapId, x, y }) => text(placeSection((await context()).content, sectionId, mapId, x, y)));
-
   server.registerTool('draft_level', {
-    description: 'Deterministic top-down maze or platformer scaffold of semantic roles (floor/solid/empty). Resolve roles with resolve_level_roles. Writes nothing.',
+    description: 'Deterministic top-down maze or platformer scaffold of semantic roles (floor/solid/empty). Choose a sprite number for each role (look at render_sheet) and build a create_map operation. Writes nothing.',
     inputSchema: { width: z.number().int().min(8).max(128), height: z.number().int().min(8).max(64), seed: z.number().int(), profile: z.enum(['top-down', 'platformer']) },
     annotations: read,
   }, async ({ width, height, seed, profile }) => text(draftLevel(width, height, seed, profile)));
-
-  server.registerTool('resolve_level_roles', {
-    description: 'Map scaffold roles to catalogued tiles (null for empty) and check declared adjacency rules. Returns the `assets` array a create_map operation takes.',
-    inputSchema: { roles: z.array(z.array(z.string().max(40)).max(128)).max(64), mapping: z.record(z.string().nullable()) },
-    annotations: read,
-  }, async ({ roles, mapping }) => text(resolveRoles((await context()).content, roles, mapping)));
-
-  server.registerTool('check_adjacency', {
-    description: 'Check a row-major grid of catalog tile ids (null = empty) against the tiles\' declared `connects` rules.',
-    inputSchema: { assets: z.array(z.string().nullable()).max(65536), width: z.number().int().min(1).max(256) },
-    annotations: read,
-  }, async ({ assets, width }) => text(adjacency((await context()).content, assets, width, Math.ceil(assets.length / width))));
 
   server.registerTool('validate_top_down_path', {
     description: 'Four-neighbour connectivity on explicitly declared walkable cells. Not a claim about arbitrary game code.',
@@ -679,7 +649,7 @@ async function serve(
   });
 
   server.registerTool('draw_sprite', {
-    description: 'Draw pixels as rows of characters: 0-f palette index, "." transparent, "_" keep the pixel underneath. On a sheet (sheetId, x, y) it returns before/after pictures and a pixels operation for save_project; locked pixels are kept and listed. Without a sheet it draws over `base` rows (or an empty canvas) and returns the new rows, a draft for compare_sprites. Writes nothing.',
+    description: 'Draw pixels as rows of characters: 0-f palette index, "." transparent, "_" keep the pixel underneath. On a sheet (sheetId, x, y) it returns before/after pictures and a pixels operation for save_project. Without a sheet it draws over `base` rows (or an empty canvas) and returns the new rows, a draft for compare_sprites. Writes nothing.',
     inputSchema: {
       rows: rowsSchema,
       sheetId: z.string().optional(), x: z.number().int().min(0).default(0), y: z.number().int().min(0).default(0),
@@ -693,7 +663,7 @@ async function serve(
       const drawing = gridOfRows(rows);
       const result = pixelOperation(c, sheet, x, y, paint(sheetGrid(sheet, x, y, drawing.width, drawing.height), rows));
       const picture = sideBySide([{ label: 'before', canvas: gridPicture(result.before, c.palette, { origin: [x, y] }) }, { label: 'after', canvas: gridPicture(result.after, c.palette, { origin: [x, y] }) }]);
-      return withPicture(picture, { operation: result.operation, skippedLockedPixels: result.skippedLockedPixels, rows: toRows(result.after), notice: result.operation ? 'Save the operation to your AI draft with save_project.' : 'Nothing changed.' });
+      return withPicture(picture, { operation: result.operation, rows: toRows(result.after), notice: result.operation ? 'Save the operation to your AI draft with save_project.' : 'Nothing changed.' });
     }
     const width = Math.max(rows[0]!.length + at[0], base?.[0]?.length ?? 0), height = Math.max(rows.length + at[1], base?.length ?? 0);
     const canvas = base ? gridOfRows(base) : { width, height, pixels: new Array<number>(width * height).fill(0) };
@@ -709,13 +679,13 @@ async function serve(
     const { content: c } = await context();
     const before = await spriteOf(source, c);
     const after = steps.reduce(transform, before);
-    let operation = null, skipped: [number, number][] = [];
+    let operation = null;
     if ('sheetId' in source && after.width === before.width && after.height === before.height) {
       const result = pixelOperation(c, findSheet(c, source.sheetId), source.x, source.y, after);
-      operation = result.operation; skipped = result.skippedLockedPixels;
+      operation = result.operation;
     }
     const picture = sideBySide([{ label: 'before', canvas: gridPicture(before, c.palette) }, { label: 'after', canvas: gridPicture(after, c.palette) }]);
-    return withPicture(picture, { rows: toRows(after), operation, skippedLockedPixels: skipped });
+    return withPicture(picture, { rows: toRows(after), operation });
   });
 
   server.registerTool('compare_sprites', {

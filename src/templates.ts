@@ -2,7 +2,7 @@
 export const templates = {
   'top-down': `-- Naucto AI optional tile movement helper. Units: tiles.
 -- Install only through a reviewed code proposal.
--- Fill this table with confirmed SOLID sprite numbers from the catalog.
+-- Fill this table with the sprite numbers that are solid (render_sheet shows them).
 local solid_tiles = {}
 
 local function walkable(tx, ty)

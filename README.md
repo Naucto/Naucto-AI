@@ -103,16 +103,15 @@ if it keeps its old registration. The device-code command above still works.
 | Tool | Does |
 |---|---|
 | `read_project` | AI draft summary, revision and hash; optional base/latest source |
-| `read_code`, `read_sheet_region`, `read_map_region`, `read_sound`, `read_catalog` | Paged reads; regions come with the fingerprints catalog entries use |
+| `read_code`, `read_sheet_region`, `read_map_region`, `read_sound` | Paged reads; regions come with a fingerprint |
 | `save_project` | Save native state or editing commands to the isolated AI working copy |
 | `write_code`, `remove_code`, `write_pixels`, `write_tiles`, `write_sound` | Direct edits through the shared engine classes |
 | `read_save`, `compare_saves`, `merge_latest_save` | Full snapshots, three-way comparison and explicit conflict resolution |
-| `place_section` | A `tiles` operation stamping a catalogued map section, skipping locked cells |
-| `draft_level`, `resolve_level_roles`, `check_adjacency` | Seeded top-down/platformer scaffolds → catalogued tiles, with declared adjacency checked |
+| `draft_level` | Seeded top-down/platformer scaffold of roles (floor/solid/empty); the assistant picks a sprite number per role and saves a `create_map` |
 | `validate_top_down_path`, `validate_platformer` | Reachability under an explicit movement profile. Approximate: playtest |
 | `get_game_template` | Optional Lua: top-down movement, platformer physics matching the validator, level progression over named maps |
 | `render_sheet`, `render_map` | Pictures: enlarged, transparency as a checkerboard, 8×8 grid, rulers in the coordinates the tools take |
-| `read_sprite`, `draw_sprite`, `transform_sprite` | Pixels as rows (`0`–`f`, `.` transparent, `_` keep); draw or flip/rotate/shift/outline/recolor/mirror, with before/after pictures and a `pixels` operation that skips locked pixels |
+| `read_sprite`, `draw_sprite`, `transform_sprite` | Pixels as rows (`0`–`f`, `.` transparent, `_` keep); draw or flip/rotate/shift/outline/recolor/mirror, with before/after pictures and a `pixels` operation |
 | `compare_sprites` | Up to four drafts side by side (rows or sheet regions), at 1× too, tiled 3×3 for seams, with coverage, symmetry and stray-pixel counts |
 | `design_sfx`, `vary_pattern`, `convert_midi` | Native, editable sound drafts; MIDI with a loss report |
 | `render_sound` | A slot or draft played offline on the console's synth: piano roll, waveform, spectrogram, levels, voice stealing, and how much of what was written is audible |
@@ -164,18 +163,12 @@ loss shown), which is not AI provenance.
 npm run typecheck && npm test          # service, pictures, synth, MCP over HTTP
 ```
 
-End to end against running services (a disposable database):
-
-```sh
-NAUCTO_BACKEND_URL=http://127.0.0.1:3057 NAUCTO_MCP_URL=http://127.0.0.1:3100/mcp npx tsx scripts/live-e2e.ts
-```
-
 Backend: `AI_INTEGRATION=1 DATABASE_URL=<disposable> npm test -- --runInBand --coverage=false src/routes/ai`.
-Frontend: `npx playwright test e2e/ai.spec.ts`.
+Frontend: `npx playwright test e2e/editor/diff.spec.ts e2e/assistant-connect.spec.ts`.
 
 ## Known limits
 
-- The new working-save review UI is not implemented here; legacy proposal UI only handles historical proposals.
+- Review happens in the Frontend's diff mode, not here: the assistant only writes its working save.
 - Collaborators' projects are out of reach: a key covers the projects its account owns.
 - Platformer validation is a bounded approximation of the reference physics, not of arbitrary Lua.
 - `transcribe_audio` takes WAV only; the editor decodes any format the browser can.

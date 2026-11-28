@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { AI_KEYS, EditableGame, KEYS, decodeState, encodeState } from '@naucto/engine/headless';
+import { EditableGame, KEYS, decodeState, encodeState } from '@naucto/engine/headless';
 import * as Y from 'yjs';
 
 /**
@@ -18,7 +18,7 @@ export interface SaveDifference { id: string; draftChanged: boolean; latestChang
 
 const TEXTS = [KEYS.projectName, KEYS.shortDescription, KEYS.longDescription, KEYS.iconUrl, KEYS.projectTags];
 const GROUPS: Record<string, string[]> = {
-  graphics: [KEYS.palette, KEYS.sheets, KEYS.maps, AI_KEYS.catalog, AI_KEYS.levels],
+  graphics: [KEYS.palette, KEYS.sheets, KEYS.maps],
   sound: [KEYS.instruments, KEYS.patterns, KEYS.songs, KEYS.sfx, KEYS.samples],
   input: [KEYS.actions],
   network: [KEYS.netPermissions],
@@ -82,12 +82,6 @@ function overlay(target: string, changes: Record<string, Node | null>): string {
         else if (root instanceof Y.Text && child.kind === 'text') { root.delete(0, root.length); root.insert(0, child.text); }
         else if (root instanceof Y.Array && child.kind === 'array') { root.delete(0, root.length); root.insert(0, child.items.map(valueOf)); }
       }
-    }
-    // The AI's own maps are not restored by the game; they are copied as they are.
-    for (const key of Object.values(AI_KEYS)) {
-      const from = scratch.getMap(key), to = doc.getMap(key);
-      for (const k of [...to.keys()]) if (!from.has(k)) to.delete(k);
-      for (const [k, v] of from) to.set(k, v instanceof Y.AbstractType ? v.clone() : v);
     }
     new EditableGame(doc).restoreFrom(Y.encodeStateAsUpdate(scratch));
     return encodeState(doc);

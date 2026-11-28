@@ -1,7 +1,7 @@
-import { type EditableGame, AI_KEYS } from '@naucto/engine/headless';
+import type { EditableGame } from '@naucto/engine/headless';
 import type { z } from 'zod';
 
-import { type Context, NET_CLIENT_READ, NET_CLIENT_WRITE, type operationSchema, tileNumber } from './native.js';
+import { type Context, NET_CLIENT_READ, NET_CLIENT_WRITE, type operationSchema } from './native.js';
 import { instrumentOf, patternOf, sfxOf, songOf } from './sound.js';
 
 export type Operation = z.infer<typeof operationSchema>;
@@ -41,21 +41,12 @@ export function applyOperations(game: EditableGame, doc: { getMap(name: string):
       case 'tiles': {
         const map = game.maps.find(held => held.id === op.mapId);
         if (!map) throw new Error(`No map ${op.mapId}`);
-        const tiles = op.changes.map(change => ({ ...change, to: 'sprite' in change ? change.sprite : tileNumber(context, change.assetId) }));
+        const tiles = op.changes.map(change => ({ ...change, to: change.sprite }));
         for (const change of tiles) {
           if (map.getTile(change.x, change.y) !== change.before) throw new Error(`Tile ${change.x},${change.y} of ${op.mapId} changed: read it again`);
           touch(`tile:${op.mapId}:${change.x},${change.y}`);
         }
         writes.push(() => { for (const change of tiles) map.setTile(change.x, change.y, change.to); });
-        break;
-      }
-      case 'catalog': {
-        const key = (op.after ?? op.before)?.id;
-        if (!key) throw new Error('A catalog operation names an entry');
-        const held = context.catalog[key] ?? null;
-        if (JSON.stringify(held) !== JSON.stringify(op.before)) throw new Error(`Catalog entry ${key} changed: read it again`);
-        touch(`catalog:${key}`);
-        writes.push(() => { if (op.after) doc.getMap(AI_KEYS.catalog).set(key, op.after); else doc.getMap(AI_KEYS.catalog).delete(key); });
         break;
       }
       case 'sound': {
@@ -78,12 +69,11 @@ export function applyOperations(game: EditableGame, doc: { getMap(name: string):
       case 'create_map': {
         if (game.maps.some(held => held.id === op.id)) throw new Error(`Map ${op.id} already exists`);
         touch(`map:${op.id}`);
-        const sprites = op.assets.map(asset => (asset === null ? 0 : tileNumber(context, asset)));
+        const sprites = op.sprites;
         writes.push(() => {
           game.addMap(op.name, op.width, op.height, op.id);
           const map = game.maps.find(held => held.id === op.id);
           sprites.forEach((sprite, i) => { if (sprite) map?.setTile(i % op.width, Math.floor(i / op.width), sprite); });
-          doc.getMap(AI_KEYS.levels).set(op.id, { description: op.description, profile: op.profile });
         });
         break;
       }

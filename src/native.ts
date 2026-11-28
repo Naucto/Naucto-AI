@@ -12,24 +12,6 @@ const id = z.string().min(1).max(100);
 /** The one size limit on a proposal: a code file is at most 1 MiB, counted in bytes. */
 const codeText = z.string().refine(text => Buffer.byteLength(text) <= 1024 * 1024, 'A code file cannot be larger than 1 MiB');
 
-export const assetSchema = z.object({
-  id,
-  name: z.string().min(1).max(100),
-  kind: z.enum(['sprite', 'tile', 'animation', 'section', 'music', 'sfx']),
-  resourceId: z.string().max(100),
-  x: coordinate.optional(),
-  y: coordinate.optional(),
-  width: z.number().int().min(1).max(64).optional(),
-  height: z.number().int().min(1).max(64).optional(),
-  frames: z.array(id).max(64).optional(),
-  fps: z.number().positive().max(60).optional(),
-  connects: z.record(z.enum(['n', 'e', 's', 'w']), z.array(z.string().max(40)).max(16)).optional(),
-  tags: z.array(z.string().max(60)).max(30),
-  description: z.string().max(2000),
-  contentHash: z.string().max(64),
-  semantics: z.enum(['unconfirmed', 'walkable', 'solid', 'hazard']),
-}).strict();
-
 const instrument = z.record(z.unknown());
 const pattern = z.record(z.unknown());
 
@@ -47,12 +29,8 @@ export const operationSchema = z.discriminatedUnion('kind', [
   }).strict(),
   z.object({
     kind: z.literal('tiles'), mapId: id,
-    changes: z.array(z.union([
-      z.object({ x: coordinate, y: coordinate, before: z.number().int().min(0).max(65535), assetId: id }).strict(),
-      z.object({ x: coordinate, y: coordinate, before: z.number().int().min(0).max(65535), sprite: z.number().int().min(0).max(65535) }).strict(),
-    ])).min(1),
+    changes: z.array(z.object({ x: coordinate, y: coordinate, before: z.number().int().min(0).max(65535), sprite: z.number().int().min(0).max(65535) }).strict()).min(1),
   }).strict(),
-  z.object({ kind: z.literal('catalog'), before: assetSchema.nullable(), after: assetSchema.nullable() }).strict(),
   z.object({
     kind: z.literal('sound'), category: z.enum(['MUSIC', 'SFX']), slot: z.number().int().min(0).max(255),
     samples: z.array(z.object({ id, data: z.string().max(11000) }).strict()).optional(),
@@ -61,7 +39,8 @@ export const operationSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('create_map'), id: z.string().uuid(), name: z.string().min(1).max(100),
     width: z.number().int().min(1).max(256), height: z.number().int().min(1).max(256),
-    assets: z.array(id.nullable()).max(65536), description: z.string().max(4000), profile: z.enum(['top-down', 'platformer', 'visual']),
+    // Sprite numbers, row-major, 0 for an empty cell.
+    sprites: z.array(z.number().int().min(0).max(65535)).max(65536),
   }).strict(),
   z.object({
     kind: z.literal('resize_map'), mapId: id, beforeWidth: z.number().int().min(1).max(256), beforeHeight: z.number().int().min(1).max(256),
@@ -98,9 +77,6 @@ export interface Context {
   code: { id: string; name: string; text: string }[];
   sheets: Sheet[];
   maps: GameMap[];
-  catalog: Record<string, Record<string, unknown>>;
-  levels: Record<string, unknown>;
-  locks: Record<string, Record<string, unknown>>;
   instruments: Record<string, string>;
   patterns: Record<string, string>;
   songs: Record<string, string>;
@@ -261,97 +237,6 @@ export function tileHash(tiles: number[]): string {
   const bytes = new Uint8Array(tiles.length * 2);
   tiles.forEach((value, i) => { bytes[i * 2] = value & 255; bytes[i * 2 + 1] = value >> 8; });
   return sha(bytes);
-}
-
-/** The catalog, each entry marked stale when the artwork under it no longer matches its fingerprint. */
-export function catalogStatus(context: Context): Record<string, unknown>[] {
-  return Object.entries(context.catalog).map(([key, entry]) => {
-    let stale: boolean | null = null;
-    const x = Number(entry.x), y = Number(entry.y), w = Number(entry.width), h = Number(entry.height);
-    try {
-      if (entry.kind === 'tile' || entry.kind === 'sprite') {
-        const sheet = context.sheets.find(s => s.id === entry.resourceId);
-        stale = !sheet || sha(Uint8Array.from(sheetRegion(sheet, x, y, w, h))) !== entry.contentHash;
-      } else if (entry.kind === 'section') {
-        const map = context.maps.find(m => m.id === entry.resourceId);
-        stale = !map || tileHash(mapRegion(map, x, y, w, h)) !== entry.contentHash;
-      }
-    } catch { stale = true; }
-    return { ...entry, id: key, stale };
-  });
-}
-
-/** The sprite number a catalogued 8×8 tile stands for, as the map editor would place it. */
-export function tileNumber(context: Context, assetId: string): number {
-  const entry = context.catalog[assetId];
-  if (!entry || entry.kind !== 'tile') throw new Error(`${assetId} is not a catalogued tile`);
-  const sheet = context.sheets.find(s => s.id === entry.resourceId);
-  if (!sheet) throw new Error('Catalogued sheet missing');
-  return sheet.base + (Number(entry.y) / 8) * (sheet.width / 8) + Number(entry.x) / 8;
-}
-
-/** Places a catalogued map section as a tiles operation; locked cells are reported, not written. */
-export function placeSection(context: Context, sectionId: string, mapId: string, x: number, y: number) {
-  const section = context.catalog[sectionId];
-  if (!section || section.kind !== 'section') throw new Error(`${sectionId} is not a catalogued map section`);
-  const source = context.maps.find(m => m.id === section.resourceId);
-  const target = context.maps.find(m => m.id === mapId);
-  if (!source || !target) throw new Error('Map missing');
-  const w = Number(section.width), h = Number(section.height);
-  const tiles = mapRegion(source, Number(section.x), Number(section.y), w, h);
-  if (tileHash(tiles) !== section.contentHash) throw new Error('The section changed since it was catalogued; ask for it to be registered again');
-  if (x + w > target.width || y + h > target.height) throw new Error('The section does not fit there; propose a resize_map first');
-  const locked = lockedCells(context, 'map', mapId);
-  const changes: { x: number; y: number; before: number; sprite: number }[] = [];
-  const skipped: [number, number][] = [];
-  tiles.forEach((sprite, i) => {
-    const tx = x + (i % w), ty = y + Math.floor(i / w);
-    const before = target.tiles[ty * target.width + tx] ?? 0;
-    if (locked(tx, ty)) { skipped.push([tx, ty]); return; }
-    if (before !== sprite) changes.push({ x: tx, y: ty, before, sprite });
-  });
-  return { operation: { kind: 'tiles', mapId, changes }, skippedLockedCells: skipped, notice: 'Submit the operation through propose_changes; nothing is written yet.' };
-}
-
-export function lockedCells(context: Context, target: 'sheet' | 'map', resourceId: string): (x: number, y: number) => boolean {
-  const locks = Object.values(context.locks).filter(l => l.target === target && l.resourceId === resourceId);
-  return (x, y) => locks.some(l => x >= Number(l.x) && y >= Number(l.y) && x < Number(l.x) + Number(l.width) && y < Number(l.y) + Number(l.height));
-}
-
-/**
- * Resolves a scaffold's semantic roles to catalogued tiles and checks declared adjacency: a tile's
- * `connects.e` must share a terrain tag with its east neighbour's `connects.w`, and so on.
- */
-export function resolveRoles(context: Context, roles: string[][], mapping: Record<string, string | null>) {
-  const height = roles.length, width = roles[0]?.length ?? 0;
-  if (!height || !width || roles.some(row => row.length !== width)) throw new Error('Roles must be a rectangular grid');
-  const assets = roles.flat().map(role => {
-    if (!(role in mapping)) throw new Error(`No catalog tile chosen for role "${role}"`);
-    const asset = mapping[role] ?? null;
-    if (asset !== null) tileNumber(context, asset);
-    return asset;
-  });
-  return { width, height, assets, adjacency: adjacency(context, assets, width, height) };
-}
-
-export function adjacency(context: Context, assets: (string | null)[], width: number, height: number) {
-  const issues: { x: number; y: number; side: string }[] = [];
-  const connects = (asset: string | null, side: string): string[] | null => {
-    if (!asset) return null;
-    const rules = context.catalog[asset]?.connects as Record<string, string[]> | undefined;
-    return rules?.[side] ?? null;
-  };
-  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-    const here = assets[y * width + x] ?? null;
-    for (const [dx, dy, side, facing] of [[1, 0, 'e', 'w'], [0, 1, 's', 'n']] as const) {
-      if (x + dx >= width || y + dy >= height) continue;
-      const there = assets[(y + dy) * width + x + dx] ?? null;
-      const a = connects(here, side), b = connects(there, facing);
-      if (a && b && !a.some(tag => b.includes(tag))) issues.push({ x, y, side });
-    }
-  }
-  const declared = new Set(assets.filter(a => a && context.catalog[a]?.connects)).size;
-  return { issues: issues.slice(0, 200), issueCount: issues.length, checkedTiles: declared, note: declared ? 'Only tiles with declared `connects` rules are checked.' : 'No catalogued tile declares adjacency rules; nothing was checked.' };
 }
 
 /** Unweighted flood fill for a declared top-down movement profile; not arbitrary Lua. */

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { type Context, type GameMap, lockedCells, type Sheet, sheetRegion } from './native.js';
+import { type Context, type GameMap, type Sheet, sheetRegion } from './native.js';
 import type { Grid } from './render.js';
 
 /*
@@ -119,21 +119,15 @@ export function transform(grid: Grid, step: Transform): Grid {
   }
 }
 
-/**
- * The `pixels` operation that turns the sheet region at (x, y) into `after`. Locked pixels are left
- * as they are and listed, so the proposal can still be applied.
- */
+/** The `pixels` operation that turns the sheet region at (x, y) into `after`. */
 export function pixelOperation(context: Context, sheet: Sheet, x: number, y: number, after: Grid) {
   if (x + after.width > sheet.width || y + after.height > sheet.height) throw new Error('The result does not fit on the sheet there');
-  const locked = lockedCells(context, 'sheet', sheet.id);
   const before = sheetGrid(sheet, x, y, after.width, after.height);
   const changes: { x: number; y: number; before: number; after: number }[] = [];
-  const skipped: [number, number][] = [];
   const result = [...before.pixels];
   after.pixels.forEach((value, i) => {
     const px = x + (i % after.width), py = y + Math.floor(i / after.width);
     if (value === before.pixels[i]) return;
-    if (locked(px, py)) { skipped.push([px, py]); return; }
     changes.push({ x: px, y: py, before: before.pixels[i] ?? 0, after: value });
     result[i] = value;
   });
@@ -141,7 +135,6 @@ export function pixelOperation(context: Context, sheet: Sheet, x: number, y: num
     before,
     after: { ...after, pixels: result },
     operation: changes.length ? { kind: 'pixels' as const, sheetId: sheet.id, changes } : null,
-    skippedLockedPixels: skipped,
   };
 }
 

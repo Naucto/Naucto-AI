@@ -66,7 +66,7 @@ test('WAV recordings decode, and transcribe into drafts with an estimated loss',
 test('a project slot becomes a draft with everything it uses', () => {
   const a = pattern('a', [[0, 60, 4]]);
   const draft = projectDraft({
-    palette: [], code: [], sheets: [], maps: [], catalog: {}, levels: {}, locks: {}, samples: [],
+    palette: [], code: [], sheets: [], maps: [], samples: [],
     instruments: { lead: JSON.stringify(lead), other: '{}' }, patterns: { a: JSON.stringify(a) },
     songs: { '0': JSON.stringify({ name: 'theme', bpm: 120, blocks: [{ id: 'b', pattern: 'a', start: 0, repeat: 2, track: 0 }], tracks: [''], sfxVoices: 1, loop: true, loopStart: 0 }) }, sfx: {},
   }, 'MUSIC', 0);

@@ -126,7 +126,7 @@ test('HTTP MCP: authenticated, paginated reads, no self-approval, no image gener
     assert.equal((await fetch(url, { method: 'POST', headers: { origin: 'https://evil.invalid', authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: '{}' })).status, 403);
     await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
     const { tools } = await client.listTools();
-    for (const name of ['read_project', 'read_code', 'read_catalog', 'save_project', 'read_save', 'compare_saves', 'merge_latest_save', 'write_code', 'place_section', 'design_sfx', 'convert_midi', 'render_sheet', 'render_map', 'read_sprite', 'draw_sprite', 'transform_sprite', 'compare_sprites', 'render_sound', 'bake_sample', 'transcribe_audio']) {
+    for (const name of ['read_project', 'read_code', 'save_project', 'read_save', 'compare_saves', 'merge_latest_save', 'write_code', 'design_sfx', 'convert_midi', 'render_sheet', 'render_map', 'read_sprite', 'draw_sprite', 'transform_sprite', 'compare_sprites', 'render_sound', 'bake_sample', 'transcribe_audio']) {
       assert.ok(tools.some(tool => tool.name === name), name);
     }
     assert.ok(!tools.some(tool => /approve|apply|publish/.test(tool.name)));
@@ -137,7 +137,7 @@ test('HTTP MCP: authenticated, paginated reads, no self-approval, no image gener
     assert.equal(JSON.stringify(parsed).includes('0000000000'), false, 'the summary does not carry pixel data');
     const code = await client.callTool({ name: 'read_code', arguments: { fileId: 'main', fromLine: 2 } });
     assert.match((code.content as { text: string }[])[0]!.text, /"text":"print\(2\)"/);
-    for (const gone of ['request_generation', 'get_generation', 'cancel_generation']) assert.ok(!tools.some(tool => tool.name === gone), `${gone} is gone`);
+    for (const gone of ['request_generation', 'get_generation', 'cancel_generation', 'read_catalog', 'place_section', 'resolve_level_roles', 'check_adjacency']) assert.ok(!tools.some(tool => tool.name === gone), `${gone} is gone`);
 
     type Block = { type: string; text?: string; data?: string; mimeType?: string };
     const blocks = async (name: string, args: Record<string, unknown>) => {
