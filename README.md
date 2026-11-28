@@ -48,7 +48,9 @@ See `vendor/README.md` and the Frontend engine's `pack:node` command to update i
    random value; generation stays disabled without it) and optionally `AI_JOBS_PER_PROJECT_HOUR`.
 2. **Frontend**: the editor's DIFF switch compares the project with "AI changes" (the draft).
 3. **This service**: `npm ci`, export the variables in `.env.example` (it does not load `.env`), then
-   `npm start`. Or `docker compose up` beside the Backend (`NAUCTO_NETWORK` names its network).
+   `npm start`. Or `docker compose up` on its own (`NAUCTO_BACKEND_URL` then names the Backend), or
+   `docker compose -f docker-compose.yml -f docker-compose.backend.yml up` to join a Backend's network
+   (`naucto`, or `NAUCTO_NETWORK`). Engine docs go in `docs/` (see `docs/README.md`).
    Build the docs (`npm run docs:build` in Frontend) for `search_engine_docs`.
 4. **Connect the machine** with a code, the way `codex login --device-auth` does it:
 

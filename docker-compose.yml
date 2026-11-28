@@ -6,7 +6,9 @@ services:
     restart: unless-stopped
     environment:
       NAUCTO_BACKEND_URL: ${NAUCTO_BACKEND_URL:-http://backend:3000}
-      NAUCTO_MCP_HOSTS: ${NAUCTO_MCP_HOSTS:?set the exact public host:port of this service}
+      # The Host headers answered. Behind a proxy that forwards as localhost (a preview), the default
+      # fits; a public deployment sets its exact host:port.
+      NAUCTO_MCP_HOSTS: ${NAUCTO_MCP_HOSTS:-localhost:3100,127.0.0.1:3100}
       AI_SERVICE_SECRET: ${AI_SERVICE_SECRET:?same value as the Backend's AI_SERVICE_SECRET}
       NAUCTO_GENERATION_CONCURRENCY: ${NAUCTO_GENERATION_CONCURRENCY:-2}
       NAUCTO_ENGINE_DOCS: /docs/index.json
@@ -14,16 +16,14 @@ services:
       PIXELLAB_API_URL: ${PIXELLAB_API_URL:-https://api.pixellab.ai/v2}
       PIXELLAB_MIN_SIZE: ${PIXELLAB_MIN_SIZE:-32}
     volumes:
-      - ${NAUCTO_ENGINE_DOCS_DIR:-../Frontend/apps/web/public/docs}:/docs:ro
+      # Inside the repository by default (copy the Frontend's built docs there); search_engine_docs
+      # answers that they are missing otherwise. NAUCTO_ENGINE_DOCS_DIR points elsewhere.
+      - ${NAUCTO_ENGINE_DOCS_DIR:-./docs}:/docs:ro
     ports:
       - "127.0.0.1:3100:3100"
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
-    # Join the Backend's network (e.g. naucto-dev) so http://backend:3000 resolves.
-    networks: [naucto]
 
-networks:
-  naucto:
-    name: ${NAUCTO_NETWORK:-naucto-dev}
-    external: true
+# Beside a Backend started from its own compose, join its network so http://backend:3000 resolves:
+#   docker compose -f docker-compose.yml -f docker-compose.backend.yml up
