@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import express from 'express';
 import { InvalidClientMetadataError, InvalidGrantError, InvalidRequestError, ServerError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { getOAuthProtectedResourceMetadataUrl, mcpAuthRouter } from '@modelcontextprotocol/sdk/server/auth/router.js';
@@ -27,19 +27,68 @@ function html(value: string): string {
 }
 
 function page(res: express.Response, id: string, url: string, message = ''): void {
+  const nonce = randomBytes(18).toString('base64');
   res.set({
     'Cache-Control': 'no-store',
     'Referrer-Policy': 'no-referrer',
-    // No form-action: browsers apply it to the redirect that follows the form too, and « Continue »
-    // ends on the client's loopback callback (127.0.0.1, localhost or [::1], which CSP cannot name).
-    // Scripts stay off (default-src 'none') and every value on the page is escaped.
-    'Content-Security-Policy': "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+    // Browsers may apply form-action to the redirect back to the client's loopback callback.
+    'Content-Security-Policy': `default-src 'none'; style-src 'nonce-${nonce}'; base-uri 'none'; frame-ancestors 'none'`,
   });
-  res.type('html').send(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Connect to Naucto</title>
-<h1>Connect to Naucto</h1><p>${html(message)}</p>
-<p><a href="${html(url)}" target="_blank" rel="noopener noreferrer">Open Naucto to approve this connection</a></p>
-<form method="post" action="/oauth/continue"><input type="hidden" name="attempt" value="${html(id)}">
-<button type="submit">Continue after approval</button></form></html>`);
+  res.type('html').send(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connect your assistant · Naucto</title>
+  <style nonce="${nonce}">
+    :root { color-scheme: dark; font: 100%/1.5 system-ui, sans-serif; background: #11131b; color: #f2f4ff; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: clamp(1rem, 5vw, 3rem); min-height: 100vh; display: grid; place-items: center; }
+    main { width: min(100%, 32rem); padding: clamp(1.25rem, 5vw, 2.5rem); background: #1a1d29;
+      border: 1px solid #373c50; border-radius: 1.25rem; }
+    .brand { margin: 0 0 .75rem; font-weight: 750; color: #b9afff; }
+    h1 { font-size: clamp(1.7rem, 6vw, 2.25rem); line-height: 1.15; margin: 0; letter-spacing: -.025em; }
+    h2 { font-size: 1rem; margin: 0; }
+    ol { padding-inline-start: 1.5rem; margin: 1.75rem 0 0; }
+    li { padding-inline-start: .35rem; }
+    li + li { border-top: 1px solid #373c50; margin-top: 1.25rem; padding-top: 1.25rem; }
+    li::marker { color: #b9afff; font-weight: 750; }
+    p { color: #c2c6d9; margin: .35rem 0 .85rem; }
+    .status { padding: .75rem 1rem; border: 1px solid #9d87e7; border-radius: .65rem; margin-top: 1.25rem; }
+    a, button { display: inline-flex; align-items: center; justify-content: center; max-width: 100%;
+      min-height: 2.75rem; padding: .55rem .95rem; border: 1px solid transparent; border-radius: .65rem;
+      font: inherit; font-weight: 700; text-decoration: none; text-align: center; }
+    a { background: #b9afff; color: #17112e; }
+    button { background: transparent; color: #efeaff; border-color: #8780a7; cursor: pointer; }
+    a:hover { background: #d0c7ff; }
+    button:hover { background: #2c2840; }
+    :is(a, button):focus-visible { outline: 3px solid #d0c7ff; outline-offset: 4px; }
+    @media (max-width: 30rem) { a, button { width: 100%; } }
+  </style>
+</head>
+<body>
+  <main aria-labelledby="title">
+    <p class="brand">Naucto</p>
+    <h1 id="title">Connect your assistant</h1>
+    ${message ? `<p class="status" role="status">${html(message)}</p>` : ''}
+    <ol>
+      <li>
+        <h2>Approve in Naucto</h2>
+        <p>Sign in and approve this connection in the new tab. Keep this tab open.</p>
+        <a href="${html(url)}" target="_blank" rel="noopener noreferrer">Open Naucto in a new tab</a>
+      </li>
+      <li>
+        <h2>Return to your assistant</h2>
+        <p>After approving, come back to this tab and continue. Keep your assistant’s sign-in running.</p>
+        <form method="post" action="/oauth/continue">
+          <input type="hidden" name="attempt" value="${html(id)}">
+          <button type="submit">Continue to your assistant</button>
+        </form>
+      </li>
+    </ol>
+  </main>
+</body>
+</html>`);
 }
 
 function callback(params: AuthorizationParams, key: 'code' | 'error', value: string): string {

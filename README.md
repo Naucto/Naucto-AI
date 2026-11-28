@@ -88,7 +88,7 @@ Set `NAUCTO_MCP_PUBLIC_URL` to the exact HTTPS URL of `/mcp` on the shared serve
 Add that URL as a Streamable HTTP MCP server in a native client supporting
 dynamic registration and S256 PKCE with a loopback callback. The client's
 browser opens Naucto's confirmation page. Approve the connection in Naucto,
-return to that tab and select **Continue after approval**. The client receives
+return to that tab and select **Continue to your assistant**. The client receives
 a one-time authorization code and exchanges it for its own Naucto tokens.
 Use **Settings → Assistants** to revoke the connection.
 

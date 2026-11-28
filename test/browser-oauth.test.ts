@@ -52,6 +52,10 @@ test('browser approval issues one code for the registered PKCE client', async t 
   // A form-action would also block the redirect to the loopback callback after « Continue ».
   assert.doesNotMatch(browser.headers.get('content-security-policy') ?? '', /form-action/);
   const consent = await browser.text();
+  const nonce = consent.match(/<style nonce="([^"]+)">/)?.[1];
+  assert(nonce);
+  assert(browser.headers.get("content-security-policy")?.includes('nonce-' + nonce));
+  assert.match(consent, /Continue to your assistant/);
   assert.match(consent, /https:\/\/frontend.test\/assistant\/connect\?code=TEST-CODE/);
   const attempt = consent.match(/name="attempt" value="([^"]+)"/)?.[1];
   assert(attempt);
