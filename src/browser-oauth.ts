@@ -16,31 +16,10 @@ type Pending = {
   clientId: string;
   params: AuthorizationParams;
   deviceCode: string;
-  verificationUrl: string;
   deadline: number;
   busy: boolean;
 };
 type Code = { clientId: string; params: AuthorizationParams; tokens: OAuthTokens; deadline: number };
-
-function html(value: string): string {
-  return value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
-}
-
-function page(res: express.Response, id: string, url: string, message = ''): void {
-  res.set({
-    'Cache-Control': 'no-store',
-    'Referrer-Policy': 'no-referrer',
-    // No form-action: browsers apply it to the redirect that follows the form too, and « Continue »
-    // ends on the client's loopback callback (127.0.0.1, localhost or [::1], which CSP cannot name).
-    // Scripts stay off (default-src 'none') and every value on the page is escaped.
-    'Content-Security-Policy': "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
-  });
-  res.type('html').send(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Connect to Naucto</title>
-<h1>Connect to Naucto</h1><p>${html(message)}</p>
-<p><a href="${html(url)}" target="_blank" rel="noopener noreferrer">Open Naucto to approve this connection</a></p>
-<form method="post" action="/oauth/continue"><input type="hidden" name="attempt" value="${html(id)}">
-<button type="submit">Continue after approval</button></form></html>`);
-}
 
 function callback(params: AuthorizationParams, key: 'code' | 'error', value: string): string {
   const uri = new URL(params.redirectUri);
@@ -53,6 +32,12 @@ function publicLoopbackRedirect(value: string): boolean {
   const url = new URL(value);
   return url.protocol === 'http:' && (url.hostname === '127.0.0.1' || url.hostname === '[::1]'
     || url.hostname === 'localhost') && !url.username && !url.password && !url.hash;
+}
+
+/** Naucto's consent page: HTTPS, or HTTP on this machine for a local Frontend. */
+function safeConsent(url: URL): boolean {
+  const loopback = url.hostname === '127.0.0.1' || url.hostname === '[::1]' || url.hostname === 'localhost';
+  return (url.protocol === 'https:' || (url.protocol === 'http:' && loopback)) && !url.username && !url.password;
 }
 
 /** Preview authorization adapter. The Backend remains the issuer of Naucto account grants. */
@@ -128,16 +113,24 @@ export function browserOAuth(resource: URL, backend: URL) {
       }
       const id = randomUUID();
       // Reserve a slot before making a network request.
-      pending.set(id, { clientId: client.client_id, params, deviceCode: '', verificationUrl: '',
-        deadline: at + LOGIN_WINDOW, busy: true });
+      pending.set(id, { clientId: client.client_id, params, deviceCode: '', deadline: at + LOGIN_WINDOW, busy: true });
       try {
-        const started = await backendPost('/ai/oauth/device', { clientName: client.client_name?.slice(0, 70) || 'MCP client' });
+        // Naucto sends the browser back here once the person answered, with this attempt only:
+        // the decision itself is read from the Backend, never from the address.
+        const back = new URL('/oauth/return', resource.origin);
+        back.searchParams.set('attempt', id);
+        const started = await backendPost('/ai/oauth/device', {
+          clientName: client.client_name?.slice(0, 70) || 'MCP client',
+          returnUrl: back.href,
+        });
         if (!started.ok || typeof started.body.device_code !== 'string') throw new ServerError('Naucto authorization unavailable');
         const url = new URL(started.body.verification_uri_complete);
-        if (url.protocol !== 'https:' || url.username || url.password) throw new ServerError('Naucto approval URL is invalid');
+        if (!safeConsent(url)) throw new ServerError('Naucto approval URL is invalid');
         pending.set(id, { clientId: client.client_id, params, deviceCode: started.body.device_code,
-          verificationUrl: url.href, deadline: at + LOGIN_WINDOW, busy: false });
-        page(res, id, url.href);
+          deadline: at + LOGIN_WINDOW, busy: false });
+        // Straight to Naucto's own consent page, in the same tab.
+        res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+        res.redirect(302, url.href);
       } catch {
         pending.delete(id);
         throw new ServerError('Naucto authorization unavailable');
@@ -178,26 +171,33 @@ export function browserOAuth(resource: URL, backend: URL) {
     },
   };
 
-  router.post('/oauth/continue', express.urlencoded({ extended: false, limit: '2kb' }), async (req, res) => {
-    const id = typeof req.body?.attempt === 'string' ? req.body.attempt : '';
+  /**
+   * Where Naucto's consent page sends the browser after the answer. The attempt only says which
+   * authorization this is; whether it was approved is asked to the Backend with the device code,
+   * which never left this server. Then back to the client's registered redirect, with its state.
+   */
+  router.get('/oauth/return', async (req, res) => {
+    res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+    const id = typeof req.query.attempt === 'string' ? req.query.attempt : '';
     const item = pending.get(id);
     if (!item || item.deadline <= Date.now()) {
       res.status(400).type('text').send('This Naucto connection has expired. Start again from your MCP client.');
       return;
     }
     if (item.busy) {
-      res.status(409).type('text').send('A check is already in progress.');
+      res.status(409).type('text').send('This Naucto connection is already being completed.');
       return;
     }
     item.busy = true;
     try {
       const result = await backendPost('/ai/oauth/token', { grant_type: DEVICE_GRANT, device_code: item.deviceCode });
       if (!result.ok && ['authorization_pending', 'slow_down'].includes(result.body.error)) {
-        page(res, id, item.verificationUrl, 'Approve in Naucto, then wait a few seconds and continue.');
+        // Back here without an answer (the address typed by hand): nothing is granted, and the
+        // attempt stays open for the consent page to send the browser back again.
+        res.status(409).type('text').send('Answer in Naucto first; the page brings you back here.');
         return;
       }
       pending.delete(id);
-      res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
       if (!result.ok) {
         res.redirect(303, callback(item.params, 'error', 'access_denied'));
         return;
@@ -207,8 +207,7 @@ export function browserOAuth(resource: URL, backend: URL) {
         deadline: Date.now() + 60_000 });
       res.redirect(303, callback(item.params, 'code', code));
     } catch {
-      res.status(502);
-      page(res, id, item.verificationUrl, 'Naucto could not verify the approval. Try again.');
+      res.status(502).type('text').send('Naucto could not confirm the answer. Start again from your MCP client.');
     } finally {
       item.busy = false;
     }

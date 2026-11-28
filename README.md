@@ -87,9 +87,12 @@ See `vendor/README.md` and the Frontend engine's `pack:node` command to update i
 Set `NAUCTO_MCP_PUBLIC_URL` to the exact HTTPS URL of `/mcp` on the shared server.
 Add that URL as a Streamable HTTP MCP server in a native client supporting
 dynamic registration and S256 PKCE with a loopback callback. The client's
-browser opens Naucto's confirmation page. Approve the connection in Naucto,
-return to that tab and select **Continue after approval**. The client receives
-a one-time authorization code and exchanges it for its own Naucto tokens.
+browser goes straight to Naucto's own consent page (`/assistant/connect`), in
+the same tab. Once you approve or refuse, Naucto sends the browser back to
+`/oauth/return` here with a one-time attempt reference; this server reads the
+decision from the Backend with the device code it kept, then redirects to the
+client's registered callback with its `state`: a one-time authorization code it
+exchanges with its PKCE verifier, or `error=access_denied`.
 Use **Settings → Assistants** to revoke the connection.
 
 Client registrations and refresh-token bindings are held in memory for this

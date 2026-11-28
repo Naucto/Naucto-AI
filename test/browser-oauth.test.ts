@@ -14,26 +14,34 @@ async function serve(app: express.Express, t: test.TestContext): Promise<URL> {
   return new URL(`http://127.0.0.1:${address.port}`);
 }
 
-test('browser approval issues one code for the registered PKCE client', async t => {
+type Decision = 'pending' | 'approved' | 'denied';
+
+/** A Backend that remembers the return page it was given and answers as the person decided. */
+async function stubBackend(t: test.TestContext) {
+  const state = { decision: 'pending' as Decision, returnUrl: '' };
   const backend = express();
   backend.use(express.json());
-  backend.post('/ai/oauth/device', (_req, res) => res.json({
-    device_code: 'fake-device',
-    verification_uri_complete: 'https://frontend.test/assistant/connect?code=TEST-CODE',
-  }));
-  let approved = false;
-  backend.post('/ai/oauth/token', (_req, res) => approved
-    ? res.json({ access_token: 'fake-access', refresh_token: 'fake-refresh', token_type: 'Bearer', expires_in: 3600 })
-    : res.status(400).json({ error: 'authorization_pending' }));
+  backend.post('/ai/oauth/device', (req, res) => {
+    state.returnUrl = req.body.returnUrl;
+    res.json({ device_code: 'fake-device', verification_uri_complete: 'https://frontend.test/assistant/connect?code=TEST-CODE' });
+  });
+  backend.post('/ai/oauth/token', (_req, res) => {
+    if (state.decision === 'approved') {
+      res.json({ access_token: 'fake-access', refresh_token: 'fake-refresh', token_type: 'Bearer', expires_in: 3600 });
+    } else {
+      res.status(400).json({ error: state.decision === 'denied' ? 'access_denied' : 'authorization_pending' });
+    }
+  });
+  return { state, url: await serve(backend, t) };
+}
+
+async function start(t: test.TestContext) {
+  const backend = await stubBackend(t);
   const resource = new URL('https://mcp.test/mcp');
   const app = express();
-  const oauth = browserOAuth(resource, await serve(backend, t));
+  const oauth = browserOAuth(resource, backend.url);
   app.use(oauth.router);
   const root = await serve(app, t);
-  assert.match(oauth.challenge, /oauth-protected-resource\/mcp/);
-  const metadata = await fetch(new URL('/.well-known/oauth-protected-resource/mcp', root));
-  assert.equal((await metadata.json()).resource, resource.href);
-
   const redirect = 'http://127.0.0.1:12345/callback';
   const registration = await fetch(new URL('/register', root), {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -48,25 +56,37 @@ test('browser approval issues one code for the registered PKCE client', async t 
     code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
     resource: resource.href,
   }).toString();
-  const browser = await fetch(authorize);
-  // A form-action would also block the redirect to the loopback callback after « Continue ».
-  assert.doesNotMatch(browser.headers.get('content-security-policy') ?? '', /form-action/);
-  const consent = await browser.text();
-  assert.match(consent, /https:\/\/frontend.test\/assistant\/connect\?code=TEST-CODE/);
-  const attempt = consent.match(/name="attempt" value="([^"]+)"/)?.[1];
-  assert(attempt);
-  const proceed = () => fetch(new URL('/oauth/continue', root), {
-    method: 'POST', body: new URLSearchParams({ attempt }), redirect: 'manual',
-  });
-  assert.equal((await proceed()).status, 200);
-  approved = true;
-  const callback = await proceed();
+  // Straight to Naucto's consent page: no page of this server in between.
+  const consent = await fetch(authorize, { redirect: 'manual' });
+  assert.equal(consent.status, 302);
+  assert.equal(consent.headers.get('location'), 'https://frontend.test/assistant/connect?code=TEST-CODE');
+  // The page Naucto returns to is this server's, under its public origin, naming the attempt only.
+  const back = new URL(backend.state.returnUrl);
+  assert.equal(back.origin, resource.origin);
+  assert.equal(back.pathname, '/oauth/return');
+  assert.match(back.searchParams.get('attempt') ?? '', /^[0-9a-f-]{36}$/);
+  const local = new URL(back.pathname + back.search, root);
+  const returning = () => fetch(local, { redirect: 'manual' });
+  return { oauth, root, backend, client_id, redirect, verifier, resource, returning };
+}
+
+test('approval in Naucto brings the browser back to the client with one code', async t => {
+  const { oauth, root, backend, client_id, redirect, verifier, resource, returning } = await start(t);
+  assert.match(oauth.challenge, /oauth-protected-resource\/mcp/);
+  const metadata = await fetch(new URL('/.well-known/oauth-protected-resource/mcp', root));
+  assert.equal((await metadata.json()).resource, resource.href);
+
+  // Back without an answer: nothing granted, and the attempt stays open.
+  assert.equal((await returning()).status, 409);
+  backend.state.decision = 'approved';
+  const callback = await returning();
   assert.equal(callback.status, 303);
   const location = new URL(callback.headers.get('location')!);
+  assert.equal(location.origin + location.pathname, redirect);
   assert.equal(location.searchParams.get('state'), 'test-state');
   const code = location.searchParams.get('code');
   assert(code);
-  assert.equal((await proceed()).status, 400);
+  assert.equal((await returning()).status, 400, 'an attempt is used once');
 
   const exchange = (code_verifier: string, redirect_uri = redirect) => fetch(new URL('/token', root), {
     method: 'POST', body: new URLSearchParams({
@@ -79,4 +99,22 @@ test('browser approval issues one code for the registered PKCE client', async t 
   assert.equal(earned.status, 200);
   assert.equal((await earned.json()).access_token, 'fake-access');
   assert.equal((await exchange(verifier)).status, 400);
+});
+
+test('a refusal in Naucto brings the browser back to the client without access', async t => {
+  const { backend, redirect, returning } = await start(t);
+  backend.state.decision = 'denied';
+  const callback = await returning();
+  assert.equal(callback.status, 303);
+  const location = new URL(callback.headers.get('location')!);
+  assert.equal(location.origin + location.pathname, redirect);
+  assert.equal(location.searchParams.get('error'), 'access_denied');
+  assert.equal(location.searchParams.get('state'), 'test-state');
+  assert.equal(location.searchParams.get('code'), null);
+  assert.equal((await returning()).status, 400);
+});
+
+test('an unknown attempt is refused', async t => {
+  const { root } = await start(t);
+  assert.equal((await fetch(new URL('/oauth/return?attempt=nope', root), { redirect: 'manual' })).status, 400);
 });
