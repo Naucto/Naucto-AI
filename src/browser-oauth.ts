@@ -30,7 +30,10 @@ function page(res: express.Response, id: string, url: string, message = ''): voi
   res.set({
     'Cache-Control': 'no-store',
     'Referrer-Policy': 'no-referrer',
-    'Content-Security-Policy': "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+    // No form-action: browsers apply it to the redirect that follows the form too, and « Continue »
+    // ends on the client's loopback callback (127.0.0.1, localhost or [::1], which CSP cannot name).
+    // Scripts stay off (default-src 'none') and every value on the page is escaped.
+    'Content-Security-Policy': "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
   });
   res.type('html').send(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Connect to Naucto</title>
 <h1>Connect to Naucto</h1><p>${html(message)}</p>

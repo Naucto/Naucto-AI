@@ -49,6 +49,8 @@ test('browser approval issues one code for the registered PKCE client', async t 
     resource: resource.href,
   }).toString();
   const browser = await fetch(authorize);
+  // A form-action would also block the redirect to the loopback callback after « Continue ».
+  assert.doesNotMatch(browser.headers.get('content-security-policy') ?? '', /form-action/);
   const consent = await browser.text();
   assert.match(consent, /https:\/\/frontend.test\/assistant\/connect\?code=TEST-CODE/);
   const attempt = consent.match(/name="attempt" value="([^"]+)"/)?.[1];
