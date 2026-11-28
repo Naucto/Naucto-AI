@@ -58,7 +58,7 @@ const saved = (() => {
   return state;
 })();
 
-test('HTTP MCP: authenticated, paginated reads, no self-approval, generation disabled unless configured', async () => {
+test('HTTP MCP: authenticated, paginated reads, no self-approval, no image generation', async () => {
   const token = `naucto_at_${'a'.repeat(64)}`;
   const seen: string[] = [];
   // One stub serves both credentials, so the two tests share a single module instance: the host
@@ -117,7 +117,6 @@ test('HTTP MCP: authenticated, paginated reads, no self-approval, generation dis
   assert.ok(local && typeof local === 'object');
   process.env.NAUCTO_BACKEND_URL = `http://127.0.0.1:${address.port}`;
   process.env.NAUCTO_MCP_HOSTS = `127.0.0.1:${local.port}`;
-  delete process.env.PIXELLAB_TOKEN;
   const { app } = await import('../src/server.js');
   handler = app;
   const url = new URL(`http://127.0.0.1:${local.port}/mcp`);
@@ -127,7 +126,7 @@ test('HTTP MCP: authenticated, paginated reads, no self-approval, generation dis
     assert.equal((await fetch(url, { method: 'POST', headers: { origin: 'https://evil.invalid', authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: '{}' })).status, 403);
     await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
     const { tools } = await client.listTools();
-    for (const name of ['read_project', 'read_code', 'read_catalog', 'save_project', 'read_save', 'compare_saves', 'merge_latest_save', 'write_code', 'place_section', 'design_sfx', 'convert_midi', 'request_generation', 'render_sheet', 'render_map', 'read_sprite', 'draw_sprite', 'transform_sprite', 'compare_sprites', 'render_sound', 'bake_sample', 'transcribe_audio']) {
+    for (const name of ['read_project', 'read_code', 'read_catalog', 'save_project', 'read_save', 'compare_saves', 'merge_latest_save', 'write_code', 'place_section', 'design_sfx', 'convert_midi', 'render_sheet', 'render_map', 'read_sprite', 'draw_sprite', 'transform_sprite', 'compare_sprites', 'render_sound', 'bake_sample', 'transcribe_audio']) {
       assert.ok(tools.some(tool => tool.name === name), name);
     }
     assert.ok(!tools.some(tool => /approve|apply|publish/.test(tool.name)));
@@ -138,9 +137,7 @@ test('HTTP MCP: authenticated, paginated reads, no self-approval, generation dis
     assert.equal(JSON.stringify(parsed).includes('0000000000'), false, 'the summary does not carry pixel data');
     const code = await client.callTool({ name: 'read_code', arguments: { fileId: 'main', fromLine: 2 } });
     assert.match((code.content as { text: string }[])[0]!.text, /"text":"print\(2\)"/);
-    const generation = await client.callTool({ name: 'request_generation', arguments: { request: { kind: 'sprite', prompt: 'knight', width: 16, height: 16, palette: new Array(16).fill('#000000') } } });
-    assert.equal(generation.isError, true);
-    assert.ok(!seen.some(entry => entry.includes('/jobs')), 'nothing was queued without a configured provider');
+    for (const gone of ['request_generation', 'get_generation', 'cancel_generation']) assert.ok(!tools.some(tool => tool.name === gone), `${gone} is gone`);
 
     type Block = { type: string; text?: string; data?: string; mimeType?: string };
     const blocks = async (name: string, args: Record<string, unknown>) => {

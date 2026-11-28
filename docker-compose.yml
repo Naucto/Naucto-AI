@@ -1,5 +1,4 @@
-# The shared Naucto AI service beside a Backend. One replica: generation jobs are dispatched by
-# this process, and the Backend expires jobs a stopped replica leaves behind.
+# The shared Naucto AI service beside a Backend.
 services:
   naucto-ai:
     build: .
@@ -10,12 +9,7 @@ services:
       # The Host headers answered. Behind a proxy that forwards as localhost (a preview), the default
       # fits; a public deployment sets its exact host:port.
       NAUCTO_MCP_HOSTS: ${NAUCTO_MCP_HOSTS:-localhost:3100,127.0.0.1:3100}
-      AI_SERVICE_SECRET: ${AI_SERVICE_SECRET:?same value as the Backend's AI_SERVICE_SECRET}
-      NAUCTO_GENERATION_CONCURRENCY: ${NAUCTO_GENERATION_CONCURRENCY:-2}
       NAUCTO_ENGINE_DOCS: /docs/index.json
-      PIXELLAB_TOKEN: ${PIXELLAB_TOKEN:-}
-      PIXELLAB_API_URL: ${PIXELLAB_API_URL:-https://api.pixellab.ai/v2}
-      PIXELLAB_MIN_SIZE: ${PIXELLAB_MIN_SIZE:-32}
     volumes:
       # Inside the repository by default (copy the Frontend's built docs there); search_engine_docs
       # answers that they are missing otherwise. NAUCTO_ENGINE_DOCS_DIR points elsewhere.

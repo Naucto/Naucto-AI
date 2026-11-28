@@ -8,7 +8,6 @@
   },
   "scripts": {
     "start": "tsx src/server.ts",
-    "stub": "tsx scripts/stub-endpoint.ts",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test --test-concurrency=1 test/*.test.ts",
     "login": "tsx src/cli.ts login",

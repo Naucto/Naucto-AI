@@ -11,7 +11,6 @@ import { applyOperations } from './apply.js';
 import { readTokens, TokenSource } from './credentials.js';
 import { browserOAuth } from './browser-oauth.js';
 import { differences, mergeSaves } from './merge.js';
-import { configured, generate, generationSchema, GenerationQueue, type Ledger, providersFromEnv } from './generation.js';
 import { draftLevel, platformReachable } from './levels.js';
 import { convertMidi, readMidi } from '@naucto/engine/sound';
 import {
@@ -29,7 +28,6 @@ import { templates } from './templates.js';
 
 const backend = new URL(process.env.NAUCTO_BACKEND_URL ?? 'http://localhost:3000');
 const hosts = new Set((process.env.NAUCTO_MCP_HOSTS ?? 'localhost:3100,127.0.0.1:3100').split(','));
-const serviceSecret = process.env.AI_SERVICE_SECRET ?? '';
 // This machine's own connection to the owner's account, made once with `npm run login` (a code
 // typed on Naucto, the OAuth device flow). Its tokens renew themselves. NAUCTO_PROJECT names which
 // game to start on when the account owns several.
@@ -118,8 +116,6 @@ const forget = (token: string, session: string): void => {
   owners.delete(key);
 };
 
-const providers = providersFromEnv(process.env);
-const queue = new GenerationQueue((input, signal) => generate(input, signal, providers), Number(process.env.NAUCTO_GENERATION_CONCURRENCY ?? 2));
 
 export const app = express();
 const publicMcpUrl = process.env.NAUCTO_MCP_PUBLIC_URL;
@@ -204,12 +200,11 @@ async function serve(
   // model off to list projects that may no longer be there — or, if only one is left, to be told it
   // must choose when there is nothing to choose between.
   let chooseReason = 'This key covers several projects.';
-  const call = async (path: string, body?: unknown, service = false, asProject = project): Promise<unknown> => {
+  const call = async (path: string, body?: unknown, asProject = project): Promise<unknown> => {
     if (mustChoose && !asProject && !unscoped.has(path)) {
       throw new Error(`${chooseReason} Call list_projects, then use_project with one of the ids, before reading or changing anything.`);
     }
     const headers: Record<string, string> = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
-    if (service) headers['x-naucto-ai-service'] = serviceSecret;
     if (asProject) headers['x-naucto-project'] = asProject;
     const result = await fetch(new URL(`/ai/mcp/${path}`, backend), {
       method: body === undefined ? 'GET' : 'POST',
@@ -259,13 +254,6 @@ async function serve(
     }
   }
 
-  const ledger: Ledger = {
-    create: async (kind, request) => z.object({ id: z.string() }).parse(await call('jobs', { kind, request })),
-    claim: async id => z.object({ run: z.boolean() }).parse(await call(`jobs/${id}/claim`, {}, true)).run,
-    cancelled: async id => z.object({ cancelRequested: z.boolean() }).parse(await call(`jobs/${id}`)).cancelRequested,
-    complete: async (id, result, model) => { await call(`jobs/${id}/complete`, { result, model }, true); },
-    fail: async (id, error) => { await call(`jobs/${id}/fail`, { error }, true); },
-  };
   const saveSourceSchema = z.enum(['draft', 'base', 'latest']);
   const saveSchemaIn = z.object({ source: saveSourceSchema, revision: z.number().int(), snapshot: z.string(), updatedAt: z.string().nullable() });
   /** A state as the server keeps it: the bytes, read here with the engine, never on the server. */
@@ -308,7 +296,7 @@ async function serve(
     // to learn the alternatives exist. The current choice is reported alongside, not filtered by.
     const projects = z.array(z.object({
       projectId: z.string().uuid(), name: z.string(), draftUpdatedAt: z.string().nullable(),
-    })).parse(await call('projects', undefined, false, ''));
+    })).parse(await call('projects', undefined, ''));
     return text({
       projects,
       // Which one the next call will act on, so a model that has already chosen does not have to
@@ -329,7 +317,7 @@ async function serve(
     // with that one project — and every other project the key reaches then looks out of bounds. A
     // session that had chosen once could never move again, and `list_projects` would quietly report
     // a single project.
-    const projects = z.array(z.object({ projectId: z.string().uuid() })).parse(await call('projects', undefined, false, ''));
+    const projects = z.array(z.object({ projectId: z.string().uuid() })).parse(await call('projects', undefined, ''));
     // Checked against what the key may actually reach, rather than sent straight through: a header
     // naming a project this key cannot open must fail here, not as an opaque refusal later.
     if (!projects.some(entry => entry.projectId === projectId.toLowerCase())) {
@@ -340,7 +328,7 @@ async function serve(
     // next call would be refused for. The Backend is what refuses a project the key does not
     // reach, so that refusal surfaces here, at the choice.
     const connection = z.object({ projectId: z.string().uuid(), name: z.string().optional() }).parse(
-      await call('connection', undefined, false, wanted),
+      await call('connection', undefined, wanted),
     );
     remember(identity, scope.session, wanted);
     project = wanted;
@@ -641,16 +629,6 @@ async function serve(
     return text({ tracks: parsed.tracks.map(t => ({ index: t.index, name: t.name, notes: t.notes.length, percussion: t.percussion, program: t.program })), ...convertMidi(parsed, clean) });
   });
 
-  server.registerTool('request_generation', {
-    description: 'Ask PixelLab, a specialist pixel-art model, for a sprite draft. Paid credits; subject to a project quota; no automatic retries. Draw it yourself first with draw_sprite and use this for a second opinion: compare_sprites sets both side by side. Returns a job id; the result is a draft to save to the AI working copy.',
-    inputSchema: { request: generationSchema },
-  }, async ({ request }) => {
-    if (!configured(providers) || !serviceSecret) throw new Error('PixelLab is not configured on this service; nothing was dispatched');
-    return text(await queue.submit(request, ledger));
-  });
-  server.registerTool('get_generation', { description: 'Read a generation job of this project, with its draft result.', inputSchema: { id: z.string().uuid() }, annotations: read }, async ({ id }) => text(await call(`jobs/${id}`)));
-  server.registerTool('cancel_generation', { description: 'Cancel a job. Pending work is never dispatched; running work is aborted and its result discarded, but the provider may still finish it and count or bill it.', inputSchema: { id: z.string().uuid() } }, async ({ id }) => text(await call(`jobs/${id}/cancel`, {})));
-
   /* ---------------------------------------------------------------- pictures and pixel art */
 
   const withPicture = (canvas: Canvas, value: unknown) => ({ content: [image(canvas), { type: 'text' as const, text: JSON.stringify(value) }] });
@@ -658,16 +636,11 @@ async function serve(
   const sourceSchema = z.union([
     z.object({ sheetId: z.string(), ...region }).strict(),
     z.object({ rows: rowsSchema }).strict(),
-    z.object({ jobId: z.string().uuid() }).strict(),
   ]);
-  /** A sprite from the sheet, from rows, or from a finished PixelLab job. */
+  /** A sprite from the sheet or from rows. */
   const spriteOf = async (source: z.infer<typeof sourceSchema>, c: Context) => {
     if ('rows' in source) return gridOfRows(source.rows);
-    if ('sheetId' in source) return sheetGrid(findSheet(c, source.sheetId), source.x, source.y, source.width, source.height);
-    const job = z.object({ status: z.string(), result: z.object({ width: z.number().int(), height: z.number().int(), pixels: z.array(z.number().int().min(0).max(15)) }).passthrough().nullable().optional() })
-      .passthrough().parse(await call(`jobs/${source.jobId}`));
-    if (!job.result) throw new Error(`Job ${source.jobId} has no result yet (${job.status})`);
-    return { width: job.result.width, height: job.result.height, pixels: job.result.pixels };
+    return sheetGrid(findSheet(c, source.sheetId), source.x, source.y, source.width, source.height);
   };
 
   server.registerTool('render_sheet', {
@@ -729,7 +702,7 @@ async function serve(
   });
 
   server.registerTool('transform_sprite', {
-    description: 'Apply steps in order to a sprite (sheet region, rows or PixelLab job): flip, rotate (clockwise quarter turns), shift (wrapping by default), outline (fills transparent pixels touching the shape), recolor (index to index), mirror (copy one half onto the other). From a sheet, a same-size result also comes as a pixels operation. Writes nothing.',
+    description: 'Apply steps in order to a sprite (sheet region or rows): flip, rotate (clockwise quarter turns), shift (wrapping by default), outline (fills transparent pixels touching the shape), recolor (index to index), mirror (copy one half onto the other). From a sheet, a same-size result also comes as a pixels operation. Writes nothing.',
     inputSchema: { source: sourceSchema, steps: z.array(transformSchema).min(1).max(16) },
     annotations: read,
   }, async ({ source, steps }) => {
@@ -746,7 +719,7 @@ async function serve(
   });
 
   server.registerTool('compare_sprites', {
-    description: 'Up to four sprites side by side at the same scale (your draft rows, a sheet region, a PixelLab job from request_generation), each also tiled 3×3 when `tiled` (seams show for tiles), with plain numbers: colours used, coverage, symmetry, stray pixels, and pixels shared with the first. Judge by the picture: read the silhouette at 1× too.',
+    description: 'Up to four sprites side by side at the same scale (your draft rows or a sheet region), each also tiled 3×3 when `tiled` (seams show for tiles), with plain numbers: colours used, coverage, symmetry, stray pixels, and pixels shared with the first. Judge by the picture: read the silhouette at 1× too.',
     inputSchema: { candidates: z.array(z.object({ label: z.string().max(40), source: sourceSchema })).min(1).max(4), tiled: z.boolean().default(false), scale: z.number().int().min(1).max(16).default(8) },
     annotations: read,
   }, async ({ candidates, tiled: tile, scale }) => {
