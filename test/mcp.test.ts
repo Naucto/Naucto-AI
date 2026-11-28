@@ -1,12 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { EditableGame, encodeState } from '@naucto/engine/headless';
-import * as Y from 'yjs';
 import { createServer, type RequestListener } from 'node:http';
 import { once } from 'node:events';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { decodePng } from '../src/png.js';
+import { decodePng } from './png.js';
+import { state } from './project.js';
 
 /**
  * What the first test's stub and server left behind, so a later test can drive the same module
@@ -46,17 +45,10 @@ const SOLO = '00000000-0000-4000-8000-000000000007';
 const OWNER = '00000000-0000-4000-8000-000000000001';
 
 /** The project every stub answers with: one file of two lines, on an 8×4 map. */
-const saved = (() => {
-  const doc = new Y.Doc();
-  const game = new EditableGame(doc);
-  game.seedDefaults();
-  const main = game.files.find(file => file.name === 'main')!;
-  game.transact(() => { main.text.delete(0, main.text.length); main.text.insert(0, 'print(1)\nprint(2)'); });
+const saved = state(game => {
+  game.setFileText(game.files.find(file => file.name === 'main')!.id, 'print(1)\nprint(2)');
   game.resizeMap(game.maps[0]!.id, 8, 4);
-  const state = encodeState(doc);
-  doc.destroy();
-  return state;
-})();
+});
 
 test('HTTP MCP: authenticated, paginated reads, no self-approval, no image generation', async () => {
   const token = `naucto_at_${'a'.repeat(64)}`;
@@ -126,7 +118,7 @@ test('HTTP MCP: authenticated, paginated reads, no self-approval, no image gener
     assert.equal((await fetch(url, { method: 'POST', headers: { origin: 'https://evil.invalid', authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: '{}' })).status, 403);
     await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
     const { tools } = await client.listTools();
-    for (const name of ['read_project', 'read_code', 'save_project', 'read_save', 'compare_saves', 'merge_latest_save', 'write_code', 'read_net_permissions', 'write_net_permissions', 'design_sfx', 'convert_midi', 'render_sheet', 'render_map', 'read_sprite', 'draw_sprite', 'transform_sprite', 'compare_sprites', 'render_sound', 'bake_sample', 'transcribe_audio']) {
+    for (const name of ['read_project', 'read_code', 'save_project', 'read_save', 'compare_saves', 'merge_latest_save', 'write_code', 'read_net_permissions', 'write_net_permissions', 'search_code', 'edit_code', 'check_code', 'run_game', 'list_changes', 'undo_last_write', 'reset_draft', 'read_controls', 'write_controls', 'read_flags', 'write_flags', 'write_palette', 'create_sheet', 'update_sheet', 'remove_sheet', 'create_map', 'update_map', 'remove_map', 'read_sound_slot', 'remove_sound', 'search_engine_docs', 'read_engine_doc', 'design_sfx', 'convert_midi', 'render_sheet', 'render_map', 'read_sprite', 'draw_sprite', 'transform_sprite', 'compare_sprites', 'render_sound', 'bake_sample', 'transcribe_audio']) {
       assert.ok(tools.some(tool => tool.name === name), name);
     }
     assert.ok(!tools.some(tool => /approve|apply|publish/.test(tool.name)));

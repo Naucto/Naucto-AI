@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decodePng } from '../src/png.js';
+import { decodePng } from './png.js';
 import { Canvas, gridPicture, pianoRoll, sideBySide, spectrogram, tiled, waveform } from '../src/render.js';
 
 const palette = ['#000000', '#ff0000', ...new Array(14).fill('#00ff00')];

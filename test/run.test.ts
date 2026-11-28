@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { runGame } from '../src/runner.js';
+import { state } from './project.js';
+
+const run = (source: string, options: { frames?: number; seconds?: number } = {}) =>
+  runGame(state(game => game.setFileText(game.files[0]!.id, source)), { frames: options.frames ?? 2, held: [], draws: 10, seconds: options.seconds });
+
+test('an error comes back with its file and line', async () => {
+  const { error, frames } = await run('function _update()\n  local t = nil\n  t.x = 1\nend');
+  assert.deepEqual([error?.phase, error?.file, error?.line, frames], ['update', 'main', 3, 0]);
+});
+
+test('the process a game runs in has no environment and no file to reach', async () => {
+  const { console: lines } = await run('print(tostring(os.getenv), tostring(os.execute), tostring(io and io.open), tostring(dofile), tostring(loadfile), tostring(require and package))');
+  assert.equal(lines[0]?.text.replace(/\s+/g, ' ').trim(), 'nil nil nil nil nil nil');
+});
+
+test('a loop that never ends is stopped by the engine', async () => {
+  assert.equal((await run('while true do end')).error?.kind, 'budget');
+});
+
+test('a game that takes too long is stopped, and the next one runs', async () => {
+  await assert.rejects(run('function _update() for i = 1, 900000 do local a = i * 2 end end', { frames: 3600, seconds: 1 }), /too long/);
+  assert.equal((await run('print(1)')).error, null);
+});
+
+test('a game that takes too much memory is stopped, and the service is not', async () => {
+  const hungry = 'local t = {}\nfunction _update() for i = 1, 40 do t[#t + 1] = string.rep("x" .. #t, 4000000) end end';
+  let outcome = '';
+  try { outcome = (await run(hungry, { frames: 600 })).error?.message ?? 'ran'; } catch (error) { outcome = (error as Error).message; }
+  assert.match(outcome, /memory|too long|run/i);
+  assert.equal((await run('print(1)')).error, null);
+});

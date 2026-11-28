@@ -1,189 +1,136 @@
+import type { EditableGame } from '@naucto/engine/headless';
+import {
+  analyseAudio, convertMidi, decodeInstrument, decodePattern, decodeSample, decodeSong, defaultInstrument, encodeSample, instrumentsIn, type Instrument,
+  MAX_SAMPLE_SECONDS, type MidiImport, nextPatternSlot, type Pattern, patternsIn, renderOffline, SAMPLE_RATE, scoreImport, scoreNotes, scoreSample, type ScoredNote,
+  type Sfx, type Song, songInSequence, type SoundLibrary, toSampleBytes, transcribe, VOICES, writeMidi,
+} from '@naucto/engine/sound';
 import { z } from 'zod';
-import { convertMidi, type MidiImport, writeMidi } from '@naucto/engine/sound';
-import { defaultInstrument, type Instrument, type Pattern, patternBars, type Sfx, type Song, VOICES } from '@naucto/engine/sound';
-import { decodeSample, encodeSample, MAX_SAMPLE_SECONDS, SAMPLE_RATE, toSampleBytes } from '@naucto/engine/sound';
-import { Sequencer } from '@naucto/engine/sound';
-import { SynthCore } from '@naucto/engine/sound';
-import { analyseAudio, scoreImport, scoreNotes, scoreSample, type ScoredNote, transcribe } from '@naucto/engine/sound';
-import type { Context } from './native.js';
-import { pianoRoll, type RollNote, spectrogram, stacked, waveform } from './render.js';
+import { pianoRoll, spectrogram, stacked, waveform } from './render.js';
 
 /*
- * Sound for the assistant, with the console's own synth: the engine files are shared verbatim with
- * the editor, so what is rendered here is what a player would hear. The assistant composes and
- * designs; these tools let it look at the result (piano roll, waveform, spectrogram) and measure it
- * (levels, voices, and how much of what it wrote is actually heard) before proposing it.
+ * Sounds as the assistant writes them, heard and looked at offline. What an instrument, a pattern or
+ * a music is, its defaults and how it is played are the engine's; here is only the shape of a draft
+ * and what is said about a render.
  */
 
-/** The rate browsers usually run the synth at, so a render sounds as it will in the editor. */
-export const RENDER_RATE = 48000;
-const BLOCK = 128;
-
 const draftId = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
+const songSchema = z.object({
+  name: z.string().max(100).default('draft'), bpm: z.number().min(40).max(240).optional(), loop: z.boolean().default(false), loopStart: z.number().min(0).default(0), loopEnd: z.number().min(0).optional(),
+  /** Patterns one after the other on a single track... */
+  sequence: z.array(draftId).min(1).optional(),
+  /** ...or the timeline itself: named tracks, and blocks placed on them in bars. */
+  tracks: z.array(z.string().max(40)).min(1).max(VOICES).optional(), sfxVoices: z.number().int().min(0).max(VOICES - 1).optional(),
+  blocks: z.array(z.object({ pattern: draftId, start: z.number().min(0), repeat: z.number().int().min(1).max(64).default(1), track: z.number().int().min(0).max(VOICES - 1).default(0) })).min(1).max(512).optional(),
+}).strict().refine(song => (song.sequence === undefined) !== (song.blocks === undefined), 'Give a song either a sequence or blocks');
 export const soundDraftSchema = z.object({
-  instruments: z.array(z.record(z.unknown())).max(16).default([]),
-  patterns: z.array(z.record(z.unknown())).min(1).max(32),
-  song: z.object({ name: z.string().max(100).default('draft'), sequence: z.array(draftId).min(1), loop: z.boolean().default(false), loopStart: z.number().int().min(0).default(0) }).optional(),
+  instruments: z.array(z.record(z.unknown())).max(32).default([]),
+  patterns: z.array(z.record(z.unknown())).max(64).default([]),
+  song: songSchema.optional(),
   samples: z.array(z.object({ id: draftId, data: z.string().max(11000) }).strict()).max(8).default([]),
 });
 export type SoundDraft = z.infer<typeof soundDraftSchema>;
 
-/** An instrument as the synth needs it: anything the draft leaves out takes the editor's default. */
 export function instrumentOf(raw: Record<string, unknown>): Instrument {
-  const base = defaultInstrument(String(raw.id ?? 'instrument'));
-  const part = <T extends object>(key: string, fallback: T): T => ({ ...fallback, ...((raw[key] ?? {}) as Partial<T>) });
-  return {
-    ...base, ...(raw as Partial<Instrument>),
-    env: part('env', base.env), vibrato: part('vibrato', base.vibrato), arp: part('arp', base.arp), filter: part('filter', base.filter),
-  };
+  const made = decodeInstrument(raw);
+  if (!made) throw new Error('An instrument needs an id');
+  return made;
 }
-
 export function patternOf(raw: Record<string, unknown>): Pattern {
-  const pattern = raw as Partial<Pattern>;
-  if (typeof pattern.id !== 'string' || !Array.isArray(pattern.notes)) throw new Error('A pattern needs an id and notes');
-  return { slot: 0, name: pattern.id, bpm: 120, stepsPerBeat: 4, steps: 32, ...pattern } as Pattern;
+  const made = Array.isArray(raw.notes) ? decodePattern(raw) : null;
+  if (!made?.id) throw new Error('A pattern needs an id and notes');
+  return { ...made, name: made.name || made.id };
 }
-
-/**
- * A draft's song as the editor's timeline holds it: the sequence laid out as blocks one after the
- * other on a single track, a pattern played twice in a row taken as one block repeated.
- */
 export function songOf(draft: NonNullable<SoundDraft['song']>, patterns: ReadonlyMap<string, Pattern>): Song {
-  const blocks: Song['blocks'] = [];
-  let start = 0;
-  draft.sequence.forEach((id, i) => {
-    const pattern = patterns.get(id);
-    if (!pattern) throw new Error(`The song names pattern ${id}, which is not in the draft`);
-    const last = blocks.at(-1);
-    if (last?.pattern === id) last.repeat += 1;
-    else blocks.push({ id: `b${i}`, pattern: id, start, repeat: 1, track: 0 });
-    start += patternBars(pattern);
-  });
-  const first = patterns.get(draft.sequence[0] ?? '');
+  const { sequence, blocks, tracks, ...said } = draft;
+  const missing = (sequence ?? patternsIn({ blocks: blocks as Song['blocks'] })).find(id => !patterns.has(id));
+  if (missing !== undefined) throw new Error(`The song names pattern ${missing}, which neither the draft nor the project has`);
+  if (sequence) return songInSequence(sequence, patterns, said);
+  const rows = tracks ?? [''];
+  const past = blocks!.find(block => block.track >= rows.length);
+  if (past) throw new Error(`A block sits on track ${past.track}, and there are ${rows.length}`);
+  return decodeSong({ bpm: patterns.get(blocks![0]!.pattern)?.bpm, ...said, tracks: rows, blocks: blocks!.map((block, i) => ({ id: `b${i}`, ...block })) })!;
+}
+export function sfxOf({ name, bpm, stepsPerBeat, steps, notes }: Pattern): Sfx { return { name, bpm, stepsPerBeat, steps, notes }; }
+
+/** A draft with the project's own library under it, so it may play what is already there. */
+export function libraryOf(draft: SoundDraft, game?: EditableGame): SoundLibrary {
+  const patterns = new Map(game?.getPatterns());
+  for (const raw of draft.patterns) {
+    const pattern = patternOf(raw);
+    const held = patterns.get(pattern.id);
+    // A number is what the code plays a pattern by: one written without takes the next free.
+    patterns.set(pattern.id, { ...pattern, slot: typeof raw.slot === 'number' ? raw.slot : held?.slot ?? nextPatternSlot(patterns.values()) });
+  }
   return {
-    name: draft.name, bpm: first?.bpm ?? 120, blocks, tracks: [''], sfxVoices: 1,
-    loop: draft.loop, loopStart: draft.loopStart,
+    instruments: new Map([...(game?.getInstruments() ?? []), ...draft.instruments.map(raw => { const made = instrumentOf(raw); return [made.id, made] as const; })]),
+    patterns,
+    samples: new Map([...(game?.getSamples() ?? []), ...draft.samples.map(sample => [sample.id, sample.data] as const)]),
   };
 }
 
-/** A pattern as a sound effect: its notes, length and tempo under a name. */
-export function sfxOf(pattern: Pattern): Sfx {
-  return { name: pattern.name, bpm: pattern.bpm, stepsPerBeat: pattern.stepsPerBeat, steps: pattern.steps, notes: pattern.notes };
+/** Writes a draft into a music or sound effect slot, with everything it brings. */
+export function writeDraft(game: EditableGame, category: 'MUSIC' | 'SFX', slot: number, draft: SoundDraft): void {
+  for (const { id, data } of draft.samples) {
+    const bytes = Buffer.from(data, 'base64');
+    if (bytes.length > 8192 || bytes.toString('base64') !== data) throw new Error('Sample must be valid base64 PCM, at most 8192 bytes');
+    game.samples.set(id, data);
+  }
+  const library = libraryOf(draft, game);
+  for (const raw of draft.instruments) game.setInstrument(library.instruments.get(String(raw.id))!);
+  if (category === 'SFX') {
+    const first = draft.patterns[0];
+    if (!first) throw new Error('SFX needs a pattern');
+    game.setSfx(slot, sfxOf(patternOf(first)));
+    return;
+  }
+  if (!draft.song) throw new Error('Music needs a song');
+  for (const raw of draft.patterns) game.setPattern(library.patterns.get(String(raw.id))!);
+  game.setSong(slot, songOf(draft.song, library.patterns));
 }
 
-/** The sequence a stored song plays, block by block in time order with its repeats. */
-export function sequenceOf(song: Song): string[] {
-  return [...song.blocks].sort((a, b) => a.start - b.start || a.track - b.track).flatMap(block => Array.from({ length: block.repeat }, () => block.pattern));
-}
-
-/** A draft from what is already in the project: a MUSIC or SFX slot and everything it uses. */
-export function projectDraft(context: Context, category: 'MUSIC' | 'SFX', slot: number): SoundDraft {
-  const stored = (category === 'MUSIC' ? context.songs : context.sfx)[String(slot)];
-  if (!stored) throw new Error(`Nothing in ${category} slot ${slot}`);
-  const song = category === 'MUSIC' ? JSON.parse(stored) as Song : null;
-  // An SFX is its own notes now: it stands in the draft as a pattern of its own.
-  const sfxPattern = song ? null : { id: `sfx${slot}`, ...(JSON.parse(stored) as Record<string, unknown>) };
-  const ids = song ? sequenceOf(song) : [];
-  const patterns: Record<string, unknown>[] = sfxPattern ? [sfxPattern] : ids.map(id => {
-    const raw = context.patterns[id];
-    if (!raw) throw new Error(`Pattern ${id} is missing`);
-    return JSON.parse(raw) as Record<string, unknown>;
-  });
-  const used = new Set(patterns.flatMap(p => (p.notes as { instrument: string }[]).map(n => n.instrument)));
-  const instruments = [...used].flatMap(id => (context.instruments[id] ? [JSON.parse(context.instruments[id]) as Record<string, unknown>] : []));
-  const unique = [...new Map(patterns.map(p => [String(p.id), p])).values()];
+/** What is in a slot, in the shape write_sound takes: a music keeps its tracks and its blocks. */
+export function projectDraft(game: EditableGame, category: 'MUSIC' | 'SFX', slot: number): SoundDraft {
+  const song = category === 'MUSIC' ? game.getSongs().get(String(slot)) : undefined;
+  const sfx = category === 'SFX' ? game.getSfx().get(String(slot)) : undefined;
+  if (!song && !sfx) throw new Error(`Nothing in ${category} slot ${slot}`);
+  const patterns = song ? patternsIn(song).flatMap(id => game.getPatterns().get(id) ?? []) : [{ id: `sfx${slot}`, ...sfx! }];
+  const used = new Set(patterns.flatMap(instrumentsIn));
+  const instruments = [...game.getInstruments().values()].filter(held => used.has(held.id));
+  const samples = new Set(instruments.map(held => held.sampleId));
   return {
-    instruments,
-    patterns: unique,
-    song: song ? { name: song.name, sequence: ids, loop: false, loopStart: 0 } : undefined,
-    samples: [],
+    instruments: instruments as unknown as Record<string, unknown>[],
+    patterns: patterns as unknown as Record<string, unknown>[],
+    song: song && { ...song, blocks: song.blocks.map(({ pattern, start, repeat, track }) => ({ pattern, start, repeat, track })) },
+    samples: [...game.getSamples()].filter(([id]) => samples.has(id)).map(([id, data]) => ({ id, data })),
   };
 }
 
-export interface Rendered {
-  mono: Float32Array;
-  rate: number;
-  written: RollNote[];
-  lanes: string[];
-  marks: number[];
-  duration: number;
-  warnings: string[];
-}
+/* ------------------------------------------------------------------ rendering */
 
-/**
- * Plays a draft offline, block by block as the audio worklet does: a song (or its patterns in
- * order) as music, or the first pattern as a sound effect. Loops are played once.
- */
-export function renderDraft(draft: SoundDraft, options: { as: 'MUSIC' | 'SFX'; maxSeconds?: number; rate?: number }): Rendered {
-  const rate = options.rate ?? RENDER_RATE;
+export interface RollNote { start: number; end: number; pitch: number; volume: number; lane: number; drum: boolean }
+export interface Rendered { mono: Float32Array; rate: number; written: RollNote[]; lanes: string[]; marks: number[]; duration: number; warnings: string[] }
+
+export function renderDraft(draft: SoundDraft, options: { as: 'MUSIC' | 'SFX'; maxSeconds?: number }, game?: EditableGame): Rendered {
+  const library = libraryOf(draft, game);
   const maxSeconds = Math.min(options.maxSeconds ?? 30, 120);
-  const instruments = new Map(draft.instruments.map(raw => { const i = instrumentOf(raw); return [i.id, i] as const; }));
-  const patterns = new Map(draft.patterns.map(raw => { const p = patternOf(raw); return [p.id, p] as const; }));
+  const first = draft.patterns[0];
+  const song = draft.song ?? { name: 'draft', loop: false, loopStart: 0, sequence: draft.patterns.map(raw => String(raw.id)) };
+  if (!first && (options.as === 'SFX' || !draft.song)) throw new Error('Nothing to play: give a pattern');
+  const sound = renderOffline(library, options.as === 'SFX' ? { sheet: patternOf(first!) } : { song: songOf(song, library.patterns) }, { maxSeconds });
   const warnings: string[] = [];
-  const synth = new SynthCore(rate);
-  for (const sample of draft.samples) synth.samples.set(sample.id, decodeSample(sample.data));
-  for (const instrument of instruments.values()) {
-    if (instrument.osc === 'sample' && instrument.sampleId && !synth.samples.has(instrument.sampleId)) {
-      warnings.push(`Instrument ${instrument.id} plays sample ${instrument.sampleId}, which was not given: it is silent here.`);
-    }
-  }
-  const sequencer = new Sequencer(synth, rate);
-  sequencer.setLibrary(instruments, patterns);
-
-  const order = options.as === 'SFX' ? [draft.patterns[0]!.id as string] : (draft.song?.sequence ?? [...patterns.keys()]);
-  const written: RollNote[] = [];
   const lanes: string[] = [];
-  const marks: number[] = [];
-  let offset = 0;
-  for (const id of order) {
-    const pattern = patterns.get(id);
-    if (!pattern) { warnings.push(`The song names pattern ${id}, which is not in the draft.`); continue; }
-    const step = 60 / pattern.bpm / pattern.stepsPerBeat;
-    for (const note of pattern.notes) {
-      if (!instruments.has(note.instrument)) warnings.push(`Pattern ${id} uses instrument ${note.instrument}, which is not in the draft: those notes are silent.`);
-      let lane = lanes.indexOf(note.instrument);
-      if (lane < 0) lane = lanes.push(note.instrument) - 1;
-      written.push({ start: offset + note.step * step, end: offset + (note.step + note.length) * step, pitch: note.pitch, volume: note.volume, lane, drum: instruments.get(note.instrument)?.osc === 'noise' });
-    }
-    offset += pattern.steps * step;
-    marks.push(offset);
-  }
-  marks.pop();
-  const writtenSeconds = offset;
-
-  if (options.as === 'SFX') sequencer.playSfx(patterns.get(order[0]!)!, 0, 1);
-  else sequencer.playSong(songOf({ name: draft.song?.name ?? 'draft', sequence: order, loop: false, loopStart: 0 }, patterns), false, 0);
-  const tail = Math.max(0.1, ...[...instruments.values()].map(i => i.env.release)) + 0.05;
-  const limit = Math.round(Math.min(maxSeconds, writtenSeconds + tail + 0.1) * rate);
-  const left = new Float32Array(limit), right = new Float32Array(limit);
-  const blockL = new Float32Array(BLOCK), blockR = new Float32Array(BLOCK);
-  let at = 0;
-  while (at < limit) {
-    const frames = Math.min(BLOCK, limit - at);
-    sequencer.advance(frames);
-    synth.render(blockL, blockR, frames);
-    left.set(blockL.subarray(0, frames), at);
-    right.set(blockR.subarray(0, frames), at);
-    at += frames;
-    if (at / rate > writtenSeconds && synth.voices.every(v => !v.active)) break;
-  }
-  if (writtenSeconds > maxSeconds) warnings.push(`Rendered the first ${maxSeconds} s of ${writtenSeconds.toFixed(1)} s.`);
-  const mono = new Float32Array(at);
-  let broken = 0;
-  for (let i = 0; i < at; i++) {
-    const v = ((left[i] ?? 0) + (right[i] ?? 0)) / 2;
-    if (Number.isFinite(v)) mono[i] = v; else broken++;
-  }
-  // The synth keeps its filter stable, so this only catches malformed drafts (e.g. NaN parameters).
-  if (broken) warnings.push(`${(broken / rate).toFixed(2)} s rendered as silence: a parameter is not a number.`);
-
-  // More notes at once than the chip has voices means some are cut short or never heard.
-  const events = written.flatMap(n => [[n.start, 1], [n.end, -1]] as [number, number][]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  let sounding = 0, peak = 0;
-  for (const [, delta] of events) { sounding += delta; peak = Math.max(peak, sounding); }
-  if (peak > VOICES) warnings.push(`Up to ${peak} notes sound at once but the chip has ${VOICES} voices: the oldest are stolen.`);
-  else if (options.as === 'MUSIC' && peak === VOICES) warnings.push(`The music uses all ${VOICES} voices at times: a sound effect will steal one of them.`);
-  return { mono, rate, written, lanes, marks, duration: at / rate, warnings: [...new Set(warnings)] };
+  const written = sound.notes.map(note => {
+    const instrument = library.instruments.get(note.instrument);
+    if (!instrument) warnings.push(`Notes name instrument ${note.instrument}, which neither the draft nor the project has: they are silent.`);
+    else if (instrument.osc === 'sample' && instrument.sampleId && !library.samples.has(instrument.sampleId)) warnings.push(`Instrument ${instrument.id} plays sample ${instrument.sampleId}, which is missing: it is silent.`);
+    let lane = lanes.indexOf(note.instrument);
+    if (lane < 0) lane = lanes.push(note.instrument) - 1;
+    return { start: note.start, end: note.end, pitch: note.pitch, volume: note.volume, lane, drum: instrument?.osc === 'noise' };
+  });
+  for (const { track, needs, given } of sound.short) warnings.push(`Track ${track} plays up to ${needs} notes at once and gets ${given} of the ${VOICES} voices: the oldest are cut.`);
+  if (sound.writtenSeconds > maxSeconds) warnings.push(`Rendered the first ${maxSeconds} s of ${sound.writtenSeconds.toFixed(1)} s.`);
+  if (sound.broken) warnings.push(`${(sound.broken / sound.rate).toFixed(2)} s rendered as silence: a parameter is not a number.`);
+  return { mono: sound.mono, rate: sound.rate, written, lanes, marks: sound.marks, duration: sound.mono.length / sound.rate, warnings: [...new Set(warnings)] };
 }
 
 const db = (v: number): number => Math.round(20 * Math.log10(Math.max(v, 1e-6)) * 10) / 10;
@@ -193,7 +140,7 @@ export function measure(rendered: Rendered) {
   const { mono } = rendered;
   let peak = 0, sum = 0, hot = 0;
   for (const v of mono) { const a = Math.abs(v); if (a > peak) peak = a; sum += v * v; if (a > 0.95) hot++; }
-  const scored: ScoredNote[] = rendered.written.map(n => ({ start: n.start, end: n.end, pitch: n.pitch, velocity: Math.round(n.volume * 127), drum: !!n.drum }));
+  const scored: ScoredNote[] = rendered.written.map(n => ({ start: n.start, end: n.end, pitch: n.pitch, velocity: Math.round(n.volume * 127), drum: n.drum }));
   const audible = mono.length ? scoreNotes(analyseAudio([mono], rendered.rate), scored) : null;
   return {
     seconds: Math.round(rendered.duration * 100) / 100,

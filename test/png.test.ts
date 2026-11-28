@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decodePng } from '../src/png.js';
+import { decodePng } from './png.js';
 import { stubPng } from './png-fixture.js';
 
 test('decodes an RGBA PNG', () => {

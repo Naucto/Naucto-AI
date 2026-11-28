@@ -79,3 +79,20 @@ export function draftLevel(width: number, height: number, seed: number, profile:
   }
   return { profile, seed, width, height, roles: grid, notice: 'Draft topology only. Pick a sprite number for each role (render_sheet shows them) and save a create_map or tiles operation. Gameplay validation needs the matching movement/collision profile.' };
 }
+
+/** Unweighted flood fill for a declared top-down movement profile; not arbitrary Lua. */
+export function reachable(grid: boolean[][], start: [number, number], end: [number, number]): boolean {
+  const walkable = (x: number, y: number): boolean => grid[y]?.[x] === true;
+  if (!walkable(...start) || !walkable(...end)) return false;
+  const queue: [number, number][] = [start];
+  const seen = new Set([start.join(',')]);
+  for (let i = 0; i < queue.length; i++) {
+    const [x, y] = queue[i]!;
+    if (x === end[0] && y === end[1]) return true;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+      const nx = x + dx, ny = y + dy, key = `${nx},${ny}`;
+      if (walkable(nx, ny) && !seen.has(key)) { seen.add(key); queue.push([nx, ny]); }
+    }
+  }
+  return false;
+}

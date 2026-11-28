@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { EditableGame, encodeState } from '@naucto/engine/headless';
-import * as Y from 'yjs';
+import { state as savedState } from './project.js';
 import { createServer, type RequestListener } from 'node:http';
 import { once } from 'node:events';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -22,10 +21,7 @@ const credentials = join(mkdtempSync(join(tmpdir(), 'naucto-ai-')), 'credentials
 writeFileSync(credentials, JSON.stringify({ access_token: OWN, refresh_token: `naucto_rt_${'d'.repeat(64)}`, expiresAt: Date.now() + 3_600_000, backend: 'http://127.0.0.1:1', clientName: 'test' }));
 /** A real saved game, as the server hands states out. */
 const saved = (() => {
-  const doc = new Y.Doc();
-  new EditableGame(doc).seedDefaults();
-  const state = encodeState(doc);
-  doc.destroy();
+  const state = savedState();
   return state;
 })();
 

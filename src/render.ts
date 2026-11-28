@@ -1,3 +1,4 @@
+import { midiToNoteName } from '@naucto/engine/sound';
 import { deflateSync } from 'node:zlib';
 
 /*
@@ -241,8 +242,6 @@ const TRACK_COLOURS: Rgba[] = [
 
 export interface RollNote { start: number; end: number; pitch: number; volume: number; lane: number; drum?: boolean }
 
-const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-const noteName = (pitch: number): string => `${NAMES[pitch % 12]!}${Math.floor(pitch / 12) - 1}`;
 
 /**
  * Notes as bars over time and pitch: colour is the instrument, brightness the volume, and dashed
@@ -262,7 +261,7 @@ export function pianoRoll(notes: RollNote[], duration: number, options: { lanes?
   for (let p = low; p <= high; p++) {
     const y = top + (high - p) * row;
     if ([1, 3, 6, 8, 10].includes(p % 12)) canvas.rect(left, y, plot, row, [30, 30, 40, 255]);
-    if (p % 12 === 0) { canvas.rect(left, y + row - 1, plot, 1, [60, 60, 76, 255]); canvas.text(1, y + row - 5, noteName(p), DIM); }
+    if (p % 12 === 0) { canvas.rect(left, y + row - 1, plot, 1, [60, 60, 76, 255]); canvas.text(1, y + row - 5, midiToNoteName(p), DIM); }
   }
   for (const mark of options.marks ?? []) for (let y = top; y < top + rows * row; y += 4) canvas.rect(x(mark), y, 1, 2, [120, 120, 150, 255]);
   const tick = [0.25, 0.5, 1, 2, 5, 10, 15, 30, 60].find(s => duration / s <= 12) ?? 60;

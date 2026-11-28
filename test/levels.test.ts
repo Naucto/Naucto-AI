@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { draftLevel, platformReachable } from '../src/levels.js';
-import { reachable } from '../src/native.js';
+import { reachable } from '../src/levels.js';
 
 test('seeded top-down scaffolds are repeatable and their carved cells connected', () => {
   const level = draftLevel(15, 15, 42, 'top-down');

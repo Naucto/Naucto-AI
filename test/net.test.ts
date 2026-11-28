@@ -1,44 +1,38 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { EditableGame } from '@naucto/engine/headless';
-import * as Y from 'yjs';
-import { changeNetPermission } from '../src/apply.js';
+import { netReferencedPaths, netTable } from '../src/net.js';
+import { netChangeSchema } from '../src/tools/net.js';
+import { game } from './project.js';
 
-function project(rules: Record<string, number | null>) {
-  const game = new EditableGame(new Y.Doc());
-  for (const [path, flags] of Object.entries(rules)) if (flags === null) game.declareNetPath(path); else game.setNetPermission(path, flags);
-  const held = () => { const out: Record<string, number | null> = {}; game.netPermissions.forEach((rule, path) => { out[path] = rule.flags ?? null; }); return out; };
-  return { game, held };
-}
-
-test('closing one right keeps the other as it applies, inherited included', () => {
-  const { game, held } = project({ players: 1 });
-  changeNetPermission(game, { path: 'players.score', clientRead: false });
-  assert.deepEqual(held(), { players: 1, 'players.score': 0 }, 'write stays closed, as the parent had it');
-  changeNetPermission(game, { path: 'room', clientWrite: false });
-  assert.equal(held()['room'], 1, 'no rule anywhere is open');
-  changeNetPermission(game, { path: '', clientWrite: false, clientRead: false });
-  changeNetPermission(game, { path: 'chat', clientRead: true });
-  assert.equal(held()['chat'], 1, 'the root rule is inherited too');
+test('the declared table says who may reach a path, and where that comes from', () => {
+  const table = netTable(game(open => {
+    open.setFileText(open.files[0]!.id, 'net.state.players.score = 1\nnet.state.room.door = 2');
+    open.setNetPermission('players', 1);
+    open.declareNetPath('players.score');
+    open.setNetPermission('secrets', 0);
+    open.setNetPermission('locks.__netobj__.q', 0);
+  }));
+  assert.deepEqual(table.declarations, [
+    { path: 'players', clientRead: true, clientWrite: false, own: true, inheritedFrom: null, referencedInCode: true },
+    { path: 'players.score', clientRead: true, clientWrite: false, own: false, inheritedFrom: 'players', referencedInCode: true },
+    { path: 'secrets', clientRead: false, clientWrite: false, own: true, inheritedFrom: null, referencedInCode: false },
+  ]);
+  assert.deepEqual(table.root, { clientRead: true, clientWrite: true, own: false }, 'no rule anywhere is open');
+  assert.deepEqual(table.usedButUndeclared, ['room.door']);
 });
 
-test('inherit drops a rule and keeps the path, or declares a new one', () => {
-  const { game, held } = project({ '': 1, players: 0, 'players.score': 3 });
-  changeNetPermission(game, { path: 'players', inherit: true });
-  changeNetPermission(game, { path: 'room', inherit: true });
-  changeNetPermission(game, { path: '', inherit: true });
-  assert.deepEqual(held(), { players: null, 'players.score': 3, room: null });
+test('paths are found in the code with their ancestors', () => {
+  assert.deepEqual([...netReferencedPaths(['net.state.players.score = 1', 'net.on("players.score", go)'])].sort(), ['players', 'players.score']);
 });
 
-test('remove drops a path and what is under it, not its neighbours', () => {
-  const { game, held } = project({ players: 1, 'players.score': 3, playersOld: 2 });
-  changeNetPermission(game, { path: 'players', remove: true });
-  assert.deepEqual(held(), { playersOld: 2 });
-  assert.throws(() => changeNetPermission(game, { path: 'players', remove: true }), /Nothing is declared/);
-});
-
-test('a change says exactly one thing', () => {
-  const { game } = project({ a: 1 });
-  assert.throws(() => changeNetPermission(game, { path: 'a' }), /exactly one/);
-  assert.throws(() => changeNetPermission(game, { path: 'a', clientRead: true, remove: true }), /exactly one/);
+test('a change names a path as the NET tab does, and does exactly one thing', () => {
+  const ok = (extra: object) => netChangeSchema.safeParse({ path: 'players.score', ...extra }).success;
+  assert.equal(ok({ clientWrite: false }), true);
+  assert.equal(ok({ inherit: true }), true);
+  assert.equal(ok({ path: '', clientWrite: false }), true, 'the root rule');
+  assert.equal(ok({}), false);
+  assert.equal(ok({ clientRead: true, remove: true }), false);
+  // The document holds no starting value: accepting one would be dropping it in silence.
+  assert.equal(ok({ clientWrite: false, default: 0 }), false);
+  for (const path of ['players..score', '.a', 'a b', 'room.__netobj__.q']) assert.equal(ok({ path, clientWrite: false }), false, path);
 });

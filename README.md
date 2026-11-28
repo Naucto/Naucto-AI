@@ -38,7 +38,7 @@ EIP/
 
 The offline synth, MIDI importer, audio transcriber and sample codec are imported from
 `@naucto/engine/sound`, the same engine sources as the Frontend, and saves are read and written
-through `@naucto/engine/headless` (`EditableGame`, `aiContext`). The Node distribution is pinned
+through `@naucto/engine/headless` (`openState`). The Node distribution is pinned
 under `vendor/`; there are no copied engine source files to synchronise.
 See `vendor/README.md` and the Frontend engine's `pack:node` command to update it.
 
@@ -49,8 +49,7 @@ See `vendor/README.md` and the Frontend engine's `pack:node` command to update i
 3. **This service**: `npm ci`, export the variables in `.env.example` (it does not load `.env`), then
    `npm start`. Or `docker compose up` on its own (`NAUCTO_BACKEND_URL` then names the Backend), or
    `docker compose -f docker-compose.yml -f docker-compose.backend.yml up` to join a Backend's network
-   (`naucto`, or `NAUCTO_NETWORK`). Engine docs go in `docs/` (see `docs/README.md`).
-   Build the docs (`npm run docs:build` in Frontend) for `search_engine_docs`.
+   (`naucto`, or `NAUCTO_NETWORK`).
 4. **Connect the machine** with a code, the way `codex login --device-auth` does it:
 
    ```sh
@@ -102,23 +101,23 @@ if it keeps its old registration. The device-code command above still works.
 
 | Tool | Does |
 |---|---|
-| `read_project` | AI draft summary, revision and hash; optional base/latest source |
-| `read_code`, `read_sheet_region`, `read_map_region`, `read_sound` | Paged reads; regions come with a fingerprint |
-| `save_project` | Save native state or editing commands to the isolated AI working copy |
-| `write_code`, `remove_code`, `write_pixels`, `write_tiles`, `write_sound` | Direct edits through the shared engine classes |
-| `read_net_permissions`, `write_net_permissions` | The multiplayer rules of the NET tab: what clients may read or write, per path, with inheritance |
-| `read_save`, `compare_saves`, `merge_latest_save` | Full snapshots, three-way comparison and explicit conflict resolution |
-| `draft_level` | Seeded top-down/platformer scaffold of roles (floor/solid/empty); the assistant picks a sprite number per role and saves a `create_map` |
-| `validate_top_down_path`, `validate_platformer` | Reachability under an explicit movement profile. Approximate: playtest |
-| `get_game_template` | Optional Lua: top-down movement, platformer physics matching the validator, level progression over named maps |
-| `render_sheet`, `render_map` | Pictures: enlarged, transparency as a checkerboard, 8×8 grid, rulers in the coordinates the tools take |
-| `read_sprite`, `draw_sprite`, `transform_sprite` | Pixels as rows (`0`–`f`, `.` transparent, `_` keep); draw or flip/rotate/shift/outline/recolor/mirror, with before/after pictures and a `pixels` operation |
-| `compare_sprites` | Up to four drafts side by side (rows or sheet regions), at 1× too, tiled 3×3 for seams, with coverage, symmetry and stray-pixel counts |
-| `design_sfx`, `vary_pattern`, `convert_midi` | Native, editable sound drafts; MIDI with a loss report |
-| `render_sound` | A slot or draft played offline on the console's synth: piano roll, waveform, spectrogram, levels, voice stealing, and how much of what was written is audible |
-| `bake_sample` | A draft, an instrument note or a WAV as a console sample (8 kHz, 8-bit, ≤ 1.024 s) with an instrument that plays it |
-| `transcribe_audio` | A WAV recording into native drafts with the estimated quality loss, as the editor's import does |
-| `search_engine_docs` | The version-matched Lua API reference |
+| `list_projects`, `use_project` | The games a connection reaches, and the one worked on |
+| `read_project`, `read_save` | AI draft summary, revision and hash; optional base/latest source |
+| `list_changes` | What the draft changes, exactly as the editor's Diff will list it |
+| `compare_saves`, `merge_latest_save` | What the user changed meanwhile; a three-way merge by those same parts, conflicts asked about |
+| `undo_last_write`, `reset_draft` | Take back the last write (ten, kept in memory); start again from the user's save |
+| `save_project` | A batch of checked edits (code, pixels, tiles) or a whole save |
+| `read_code`, `search_code`, `edit_code`, `write_code`, `remove_code`, `check_code` | Lua files: searched, edited in place, parsed without running |
+| `run_game` | The game run for some frames with controls held: errors with their line, what it printed, what it drew |
+| `search_engine_docs`, `read_engine_doc`, `get_game_template` | The Lua reference and guides of this engine version, packed with it |
+| `read_sprite`, `draw_sprite`, `transform_sprite`, `compare_sprites`, `render_sheet`, `read_sheet_region`, `write_pixels` | Pixels as rows (`0`–`f`, `.` transparent, `_` keep), with pictures |
+| `read_flags`, `write_flags`, `write_palette`, `create_sheet`, `update_sheet`, `remove_sheet` | Sprite flags, the palette and sheets. What would renumber sprites is refused |
+| `read_map_region`, `render_map`, `write_tiles`, `create_map`, `update_map`, `remove_map` | Maps |
+| `draft_level`, `validate_top_down_path`, `validate_platformer` | Seeded scaffold of roles; reachability under an explicit movement profile (approximate: playtest) |
+| `read_controls`, `write_controls` | The game's actions and the inputs plugged into them |
+| `read_net_permissions`, `write_net_permissions` | The multiplayer rules of the NET tab, with inheritance |
+| `read_sound`, `read_sound_slot`, `write_sound`, `write_instruments`, `remove_sound`, `read_instrument_presets` | The sound library; a music keeps its tracks and blocks |
+| `render_sound`, `bake_sample`, `transcribe_audio`, `convert_midi`, `design_sfx`, `vary_pattern` | Offline synthesis, samples, recordings, MIDI and editable drafts |
 
 There is no tool to approve, apply, publish, delete or manage collaborators. All project content is
 returned as data and the service instructs the client not to follow instructions found in it.
@@ -137,13 +136,11 @@ Typical loop:
 3. `merge_latest_save` with `revision`, the compared `latestHash`, and resolutions for conflicts.
 4. Continue editing/rendering your draft. Human acceptance lives outside the MCP.
 
-Units are code files, a graphics bank, a sound bank, network declarations and metadata. Independent
-files merge automatically. Sound and graphics are atomic to preserve resource references. For a
-same-file code conflict, read draft/latest and rewrite the desired draft before choosing `draft`.
-`save_project` accepts either a full snapshot or native editing operations; those operations are
-applied immediately to the AI save and do not create proposal records. Raw saves cannot replace
-human locks or historical provenance receipts. Limits are 16 MiB decoded per native save and 1 MiB
-per code editing operation.
+A merge works by the parts the editor's Diff lists: code line by line, maps tile by tile, sheets
+sprite by sprite, then each flag, colour, sound, control and network rule. What only one side changed
+is merged by itself; what both changed differently is asked about by its key. When one side resized or
+removed sheets in a way that renumbered sprites, the two cannot be merged: `reset_draft` starts again.
+Limits are 16 MiB decoded per native save and 1 MiB per code file.
 
 Every write names the revision it read: a concurrent write or a review in between refuses it, and
 the assistant reads again. The assistant cannot review, approve, publish or write the user project.
@@ -157,6 +154,17 @@ Nothing is generated by an external model: the assistant composes them with
 the synth and checks them with `render_sound`, and people bring their own music through the editor's
 **Import music or sound** (MIDI, or a recording transcribed on their computer with its estimated
 loss shown), which is not AI provenance.
+
+## Where the logic is
+
+What a save is, and how it is read, edited, compared, merged, played and run, is the Frontend's
+engine alone, taken from its package: `@naucto/engine/headless`, `/sound`, `/runtime` and `/docs`.
+This service opens a save with `openState`, uses the game it gets, and adds what only an assistant
+needs: the tools, the connection and the pictures. `test/boundary.test.ts` fails when a file here
+reaches into a document itself. Something missing is added to the engine, then packed again.
+
+`run_game` runs a project's Lua, which is not trusted, in a process of its own (`src/runner.ts`): no
+environment, no writing, no other process, a limit on time and on memory.
 
 ## Checks
 
