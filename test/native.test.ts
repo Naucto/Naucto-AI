@@ -61,11 +61,11 @@ test('a path takes the permissions of the nearest ancestor that declares any', (
   assert.equal(resolveFlags(new Map([['', 0]]), 'deep.down.here'), 0);
 });
 
-test('the declared table says who may reach a path, and what a session starts it at', () => {
+test('the declared table says who may reach a path', () => {
   const rows = netPermissionRows({
     ...context(),
     netPermissions: {
-      'players.score': { flags: 1, default: 0 },
+      'players.score': { flags: 1 },
       'secrets': { flags: 0 },
     },
   });
@@ -74,7 +74,6 @@ test('the declared table says who may reach a path, and what a session starts it
     { read: byPath['players.score']!['clientRead'], write: byPath['players.score']!['clientWrite'] },
     { read: true, write: false },
   );
-  assert.equal(byPath['players.score']!['default'], 0);
   assert.equal(byPath['secrets']!['clientRead'], false);
   assert.equal(byPath['secrets']!['clientWrite'], false);
 });
@@ -95,11 +94,29 @@ test('a declaration the host would ignore is reported as malformed, not as priva
   // `netPermissionsOf` stores whatever `flags` is and the resolver skips anything that is not a
   // number, so a malformed entry resolves as unconfigured — which is open. Reporting "private"
   // here would be a confident answer about a boundary that is not in force.
-  const rows = netPermissionRows({ ...context(), netPermissions: { secrets: { default: 1 } as never } });
+  const rows = netPermissionRows({ ...context(), netPermissions: { secrets: { flags: 'x' } as never } });
   assert.equal(rows[0]!['invalid'], true);
   assert.equal(rows[0]!['ownFlags'], null);
   assert.equal(rows[0]!['clientRead'], true, 'unconfigured is open, which is what the host does');
   assert.equal(rows[0]!['clientWrite'], true);
+});
+
+test('a path declared without a rule inherits, and is not malformed', () => {
+  const rows = netPermissionRows({ ...context(), netPermissions: { players: { flags: 1 }, 'players.score': {} } });
+  const score = rows.find(r => r['path'] === 'players.score')!;
+  assert.equal(score['invalid'], false);
+  assert.equal(score['inheritedFrom'], 'players');
+  assert.equal(score['clientWrite'], false);
+});
+
+test('a net rule is named as the NET tab names it, and a value it cannot hold is refused', () => {
+  const op = (extra: object) => operationSchema.safeParse({ kind: 'net_permissions', path: 'players.score', ...extra }).success;
+  assert.equal(op({ clientWrite: false }), true);
+  assert.equal(op({ inherit: true }), true);
+  assert.equal(op({ path: '', clientWrite: false }), true, 'the root rule');
+  // The document holds no starting value: accepting one would be dropping it in silence.
+  assert.equal(op({ clientWrite: false, default: 0 }), false);
+  for (const path of ['players..score', '.a', 'a b', 'room.__netobj__.q']) assert.equal(op({ path, clientWrite: false }), false, path);
 });
 
 test('a declaration inside the lock/queue branch is not reported at all', () => {
@@ -142,14 +159,14 @@ test('a declaration carries what it expects to find, so a change to it is a conf
   // The Backend refuses a net_permissions operation with no expectation. Filling it in from the
   // state the proposal was written against is what makes that safe rather than merely strict: a
   // colleague who changes the declaration in the meantime is a conflict, not a silent overwrite.
-  const c: Context = { ...context(), netPermissions: { 'players.score': { flags: 3, default: 1 } } };
-  assert.deepEqual(netPermissionExpectation(c, 'players.score'), { flags: 3, default: 1 });
+  const c: Context = { ...context(), netPermissions: { 'players.score': { flags: 3 } } };
+  assert.deepEqual(netPermissionExpectation(c, 'players.score'), { flags: 3 });
 
   // A path that declares nothing expects nothing.
   assert.equal(netPermissionExpectation(c, 'players.other'), null);
   // A malformed entry stores no flags, so the host resolves it as unconfigured; expecting a
   // declaration there would be believing one the engine does not read.
-  assert.equal(netPermissionExpectation({ ...c, netPermissions: { bad: { default: 1 } as never } }, 'bad'), null);
+  assert.equal(netPermissionExpectation({ ...c, netPermissions: { bad: { flags: 'x' } as never } }, 'bad'), null);
 
   // And the model can still state its own, which is what a revert does.
   const parsed = operationSchema.parse({ kind: 'net_permissions', path: 'players.score', remove: true, expect: { flags: 3 } });
@@ -167,7 +184,7 @@ test('AI code saves enforce the 1 MiB byte limit', () => {
   // Counted in bytes, not characters.
   assert.equal(propose([code('é'.repeat(600000))]).success, false);
   // Nor is a proposal held to a hundred operations, or a sheet edit to 65,536 pixels.
-  const many = Array.from({ length: 150 }, (_, i) => ({ kind: 'net_permissions', path: `p${i}`, clientRead: true, clientWrite: false, default: 0, expect: null }));
+  const many = Array.from({ length: 150 }, (_, i) => ({ kind: 'net_permissions', path: `p${i}`, clientRead: true, clientWrite: false, expect: null }));
   assert.equal(propose(many).success, true);
   const pixels = { kind: 'pixels', sheetId: '0', changes: Array.from({ length: 70000 }, (_, i) => ({ x: i % 256, y: Math.floor(i / 256) % 256, before: 0, after: 1 })) };
   assert.equal(propose([pixels]).success, true);

@@ -7,14 +7,14 @@ import express from 'express';
 import { z } from 'zod';
 import * as Y from 'yjs';
 import { aiContext, decodeState, EditableGame, encodeState } from '@naucto/engine/headless';
-import { applyOperations } from './apply.js';
+import { applyOperations, changeNetPermission } from './apply.js';
 import { readTokens, TokenSource } from './credentials.js';
 import { browserOAuth } from './browser-oauth.js';
 import { differences, mergeSaves } from './merge.js';
 import { draftLevel, platformReachable } from './levels.js';
 import { convertMidi, readMidi } from '@naucto/engine/sound';
 import {
-  type Context, designSfx, mapRegion, NET_CLIENT_READ, NET_CLIENT_WRITE, netPermissionExpectation, netPermissionRows, netUndeclaredUsages,
+  type Context, designSfx, mapRegion, NET_CLIENT_READ, NET_CLIENT_WRITE, netPathSchema, netPermissionExpectation, netPermissionRows, netUndeclaredUsages,
   saveSchema, reachable, resolveFlags, SFX_KINDS, sha, sheetRegion, tileHash, varyPattern,
 } from './native.js';
 import { Canvas, gridPicture, image, sideBySide, stacked, tiled } from './render.js';
@@ -404,7 +404,7 @@ async function serve(
   });
 
   server.registerTool('read_net_permissions', {
-    description: `The declared multiplayer table: every net.state path the document declares, whether a client may read or write it, the value a session starts it at, and whether the game's Lua names it (a hint: a path built at runtime, or filled by a table assignment, is not found by name). Change a declaration with a net_permissions operation in save_project; that edits the document, so it is reviewed and reverted like code. A running session's live values are not here and cannot be: they belong to the session, not the document. ${UNTRUSTED}`,
+    description: `The declared multiplayer table: every net.state path the document declares, whether a client may read or write it, where that comes from, and whether the game's Lua names it (a hint: a path built at runtime, or filled by a table assignment, is not found by name). root is the rule of the whole table; without any rule a path is open. Change rules with write_net_permissions. A running session's live values are not here and cannot be: they belong to the session, not the document. ${UNTRUSTED}`,
     inputSchema: { path: z.string().optional() },
     annotations: read,
   }, async ({ path: only }) => {
@@ -414,7 +414,9 @@ async function serve(
     // The Lua side matters as much as the table: a path nobody writes is a promise the game does
     // not keep, and one that is written but undeclared is invisible to the permissions.
     const lua = c.code.filter(file => /net\.(state|host|join|lock|queue|on|emit)/.test(file.text)).map(file => file.name);
+    const root = c.netPermissions?.['']?.flags ?? null;
     return text({
+      root: { ownFlags: root, clientRead: root === null || (root & NET_CLIENT_READ) !== 0, clientWrite: root === null || (root & NET_CLIENT_WRITE) !== 0 },
       declarations: filtered,
       total: rows.length,
       filesUsingNet: lua,
@@ -510,6 +512,25 @@ async function serve(
       map.setTile(change.x, change.y, change.sprite);
     }
   })));
+
+  server.registerTool('write_net_permissions', {
+    description: 'Edit the multiplayer permissions (NET tab) in the isolated AI save; a person reviews them in the editor. Each change names a net.state path ("" is the root rule) and does exactly one thing. clientRead/clientWrite give it its own rule (a right left out keeps what applies now, inherited included). inherit drops its own rule, or declares a new path that takes its nearest ancestor\'s. remove drops the path and everything declared under it. Applied in order, all or none. Returns the declared table. Clients may do what is open: close clientWrite on anything the host alone decides (scores, health, positions it checks).',
+    inputSchema: {
+      changes: z.array(z.object({
+        path: netPathSchema, clientRead: z.boolean().optional(), clientWrite: z.boolean().optional(),
+        inherit: z.literal(true).optional(), remove: z.literal(true).optional(),
+      }).strict()).min(1).max(500),
+    },
+  }, async ({ changes }) => {
+    if (new Set(changes.map(change => change.path)).size !== changes.length) throw new Error('Two changes name the same path');
+    let table: { rootFlags: number | null; declarations: Record<string, unknown>[] } = { rootFlags: null, declarations: [] };
+    const saved = await editSave((game, doc) => {
+      for (const change of changes) changeNetPermission(game, change);
+      const after = aiContext(doc) as unknown as Context;
+      table = { rootFlags: after.netPermissions?.['']?.flags ?? null, declarations: netPermissionRows(after) };
+    });
+    return text({ ...saved, ...table });
+  });
 
   server.registerTool('write_sound', {
     description: 'Write or replace a sound/music slot in the AI save, including its instruments, patterns and binary samples. Uses the shared engine model. Other slots are kept. No proposal or write to the user project.',

@@ -15,11 +15,13 @@ const codeText = z.string().refine(text => Buffer.byteLength(text) <= 1024 * 102
 const instrument = z.record(z.unknown());
 const pattern = z.record(z.unknown());
 
-/** A net.state declaration as the document holds it: the client bits (CLIENT_READ | CLIENT_WRITE), and a value a session starts at. */
-const netDeclaration = z.object({
-  flags: z.number().int().min(0).max(0b11),
-  default: z.union([z.string().max(200), z.number(), z.boolean()]).nullable().optional(),
-}).strict();
+/** The rule a path holds of its own: the client bits (CLIENT_READ | CLIENT_WRITE). */
+const netDeclaration = z.object({ flags: z.number().int().min(0).max(0b11) }).strict();
+
+/** Where a rule sits: a dotted net.state path as the NET tab takes it, or '' for the whole table. */
+export const netPathSchema = z.string().max(128)
+  .regex(/^([a-z0-9_]+(\.[a-z0-9_]+)*)?$/i, 'A dotted net.state path, e.g. players.score, or "" for the root rule')
+  .refine(path => !path.split('.').includes('__netobj__'), '__netobj__ is reserved by the engine: set the rule on the object\'s own path');
 
 export const operationSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('code'), fileId: id, before: codeText, after: codeText }).strict(),
@@ -48,15 +50,13 @@ export const operationSchema = z.discriminatedUnion('kind', [
   }).strict(),
   z.object({
     kind: z.literal('net_permissions'),
-    // A declaration is a net.state path, the same shape the NET tab accepts.
-    path: z.string().min(1).max(128).regex(/^[a-z0-9_]+(\.[a-z0-9_]+)*$/i, 'A dotted net.state path, e.g. players.score'),
+    path: netPathSchema,
+    // Exactly one change: set a right (the other keeps what applies now), inherit, or remove.
     clientRead: z.boolean().optional(), clientWrite: z.boolean().optional(),
-    default: z.union([z.string().max(200), z.number(), z.boolean()]).nullable().optional(),
+    inherit: z.literal(true).optional(),
     remove: z.literal(true).optional(),
-    // What the path is expected to hold when this is applied, or null to mean it holds nothing. The
-    // Backend refuses a declaration without one, and `propose_changes` fills it in from the state
-    // this call was made against, so the model never has to remember it: if somebody changed the
-    // declaration in the meantime, the application is refused instead of overwriting them.
+    // The rule the path is expected to hold, or null for none. `save_project` fills it in from the
+    // state it read, so a declaration somebody changed in between is refused, not overwritten.
     expect: z.union([netDeclaration, z.null()]).optional(),
   }).strict(),
 ]);
@@ -83,15 +83,15 @@ export interface Context {
   sfx: Record<string, string>;
   samples: string[];
   /**
-   * `net.permissions`: declared net.state paths, their client bits, and their starting values.
+   * `net.permissions`: declared net.state paths and their client bits.
    * Optional because a document saved before multiplayer declarations reached the assistant simply
    * has no such key, and the service reads whatever the editor sent.
    */
   netPermissions?: Record<string, NetDeclaration>;
 }
 
-/** One declaration as the document holds it. `flags` is a bitfield: 1 read, 2 write. */
-export interface NetDeclaration { flags: number; default?: number | string | boolean }
+/** One declaration as the document holds it. `flags`: 1 read, 2 write; absent, the path inherits. */
+export interface NetDeclaration { flags?: number }
 
 export const NET_CLIENT_READ = 1 << 0;
 export const NET_CLIENT_WRITE = 1 << 1;
@@ -149,10 +149,10 @@ export const NET_RESERVED_SEGMENT = '__netobj__';
  * never has to construct it, and a colleague who changed the declaration between this read and the
  * application turns the change into a conflict instead of an overwrite.
  */
-export function netPermissionExpectation(context: Context, path: string): NetDeclaration | null {
+export function netPermissionExpectation(context: Context, path: string): { flags: number } | null {
   const entry = context.netPermissions?.[path];
   if (entry === undefined || typeof entry?.flags !== 'number' || !Number.isFinite(entry.flags)) return null;
-  return { flags: entry.flags, ...(entry.default === undefined ? {} : { default: entry.default }) };
+  return { flags: entry.flags };
 }
 
 export function netPermissionRows(context: Context): Record<string, unknown>[] {
@@ -183,9 +183,9 @@ export function netPermissionRows(context: Context): Record<string, unknown>[] {
         // Which ancestor's rule is in force: what a person needs to see to understand a parent
         // that closes a whole subtree.
         inheritedFrom: ownFlags === flags ? null : resolveOwner(declared, path),
-        // A declaration with no usable flags resolves as unconfigured, which is open.
-        invalid: ownFlags === null,
-        default: declaration?.default ?? null,
+        // No rule of its own is how the editor declares a path that inherits; anything else there
+        // is malformed, and the host resolves it as if it were absent.
+        invalid: ownFlags === null && declaration?.flags !== undefined,
         referencedInCode: touched.has(path),
       };
     })

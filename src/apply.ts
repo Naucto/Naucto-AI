@@ -1,10 +1,42 @@
 import type { EditableGame } from '@naucto/engine/headless';
 import type { z } from 'zod';
 
-import { type Context, NET_CLIENT_READ, NET_CLIENT_WRITE, type operationSchema } from './native.js';
+import { type Context, NET_CLIENT_READ, NET_CLIENT_WRITE, type operationSchema, resolveFlags } from './native.js';
 import { instrumentOf, patternOf, sfxOf, songOf } from './sound.js';
 
 export type Operation = z.infer<typeof operationSchema>;
+
+export interface NetPermissionChange { path: string; clientRead?: boolean; clientWrite?: boolean; inherit?: true; remove?: true }
+
+/**
+ * One change to the multiplayer rules, as the NET tab makes it. A right left out keeps what applies
+ * to the path now, inherited included: closing one right must never open the other.
+ */
+export function changeNetPermission(game: EditableGame, change: NetPermissionChange): void {
+  const { path, clientRead, clientWrite, inherit, remove } = change;
+  const name = path || 'the root';
+  const sets = clientRead !== undefined || clientWrite !== undefined;
+  if (Number(sets) + Number(!!inherit) + Number(!!remove) !== 1) throw new Error(`Give ${name} exactly one change: clientRead/clientWrite, inherit or remove`);
+  if (inherit) {
+    if (path && !game.netPermissions.has(path)) game.declareNetPath(path);
+    else game.inheritNetPermission(path);
+    return;
+  }
+  if (remove) {
+    let found = false;
+    game.netPermissions.forEach((_, key) => { found ||= key === path || (path !== '' && key.startsWith(`${path}.`)); });
+    if (!found) throw new Error(`Nothing is declared at ${name}`);
+    game.removeNetPermissions(path);
+    return;
+  }
+  const rules = new Map<string, number>();
+  game.netPermissions.forEach((rule, key) => { if (typeof rule.flags === 'number') rules.set(key, rule.flags); });
+  // No rule anywhere is open, as the host resolves it.
+  const now = resolveFlags(rules, path) ?? (NET_CLIENT_READ | NET_CLIENT_WRITE);
+  const read = clientRead ?? (now & NET_CLIENT_READ) !== 0;
+  const write = clientWrite ?? (now & NET_CLIENT_WRITE) !== 0;
+  game.setNetPermission(path, (read ? NET_CLIENT_READ : 0) | (write ? NET_CLIENT_WRITE : 0));
+}
 
 /**
  * Applies a batch of editor operations to the assistant's working save, through the engine's own
@@ -88,14 +120,7 @@ export function applyOperations(game: EditableGame, doc: { getMap(name: string):
         const held = game.netPermissions.get(op.path) ?? null;
         if (op.expect !== undefined && (held?.flags ?? null) !== (op.expect?.flags ?? null)) throw new Error(`The rule of ${op.path} changed: read it again`);
         touch(`net:${op.path}`);
-        if (op.remove) {
-          writes.push(() => game.removeNetPermissions(op.path));
-          break;
-        }
-        const was = held?.flags ?? NET_CLIENT_READ | NET_CLIENT_WRITE;
-        const read = op.clientRead ?? (was & NET_CLIENT_READ) !== 0;
-        const write = op.clientWrite ?? (was & NET_CLIENT_WRITE) !== 0;
-        writes.push(() => game.setNetPermission(op.path, (read ? NET_CLIENT_READ : 0) | (write ? NET_CLIENT_WRITE : 0)));
+        writes.push(() => changeNetPermission(game, op));
         break;
       }
     }

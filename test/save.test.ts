@@ -63,14 +63,33 @@ test('MCP edits its own save through the engine, keeps user saves isolated and m
     await call('write_pixels', { sheetId: '0', changes: [{ x: 0, y: 0, colour: 5 }] });
     await call('write_tiles', { mapId: '0', changes: [{ x: 1, y: 0, sprite: 2 }] });
     await call('write_sound', { category: 'SFX', slot: 0, draft: { instruments: [{ id: 'lead' }], patterns: [{ id: 'p', notes: [] }], samples: [{ id: 'pcm', data: 'AQID' }] } });
+    const table = await call('write_net_permissions', { changes: [{ path: '', clientWrite: false }, { path: 'players.input', clientWrite: true }, { path: 'room', inherit: true }] });
+    assert.equal(table.rootFlags, 1);
+    assert.deepEqual((table.declarations as { path: string; clientWrite: boolean }[]).map(row => [row.path, row.clientWrite]), [['players.input', true], ['room', false]]);
+    const before = revision;
+    for (const changes of [
+      [{ path: 'chat', clientWrite: true }, { path: 'nowhere', remove: true }],
+      [{ path: 'chat', clientWrite: true }, { path: 'chat', inherit: true }],
+      [{ path: 'room.__netobj__.q', clientWrite: true }],
+    ]) assert.equal((await client.callTool({ name: 'write_net_permissions', arguments: { changes } })).isError, true);
+    assert.equal(revision, before, 'a refused batch writes nothing');
+    const net = await call('read_net_permissions', {});
+    assert.deepEqual(net.root, { ownFlags: 1, clientRead: true, clientWrite: false });
+    assert.equal((net.declarations as unknown[]).length, 2);
+    // The same change as an operation, next to others in one save; a rule changed since is refused.
+    const rule = (extra: object) => ({ revision, operations: [{ kind: 'net_permissions', path: 'players.input', ...extra }] });
+    assert.equal((await client.callTool({ name: 'save_project', arguments: rule({ clientRead: false, expect: { flags: 1 } }) })).isError, true);
+    await call('save_project', rule({ clientRead: false }));
     const saved = decodeState(draft);
     const game = new EditableGame(saved);
     assert.equal(game.sheets[0]!.getPixel(0, 0), 5); assert.equal(game.maps[0]!.getTile(1, 0), 2);
     assert.ok(game.getSfx().has('0'));
+    assert.deepEqual([game.netPermissions.get('')?.flags, game.netPermissions.get('players.input')?.flags, game.netPermissions.get('room')?.flags], [1, 2, undefined]);
     assert.equal(game.getSamples().get('pcm'), 'AQID', 'samples keep the engine native base64-string format');
     saved.destroy();
     const compared = await call('compare_saves', {});
     assert.ok((compared.changes as { id: string }[]).some(change => change.id === 'code:helper'));
+    assert.ok((compared.changes as { id: string }[]).some(change => change.id === 'network'));
     const merged = await call('merge_latest_save', { revision, latestHash: compared.latestHash });
     assert.equal(merged.merged, true);
     assert.equal(writes.at(-1)?.base, canonical, 'a merge moves the base to the latest user save');

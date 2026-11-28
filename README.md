@@ -106,6 +106,7 @@ if it keeps its old registration. The device-code command above still works.
 | `read_code`, `read_sheet_region`, `read_map_region`, `read_sound` | Paged reads; regions come with a fingerprint |
 | `save_project` | Save native state or editing commands to the isolated AI working copy |
 | `write_code`, `remove_code`, `write_pixels`, `write_tiles`, `write_sound` | Direct edits through the shared engine classes |
+| `read_net_permissions`, `write_net_permissions` | The multiplayer rules of the NET tab: what clients may read or write, per path, with inheritance |
 | `read_save`, `compare_saves`, `merge_latest_save` | Full snapshots, three-way comparison and explicit conflict resolution |
 | `draft_level` | Seeded top-down/platformer scaffold of roles (floor/solid/empty); the assistant picks a sprite number per role and saves a `create_map` |
 | `validate_top_down_path`, `validate_platformer` | Reachability under an explicit movement profile. Approximate: playtest |
