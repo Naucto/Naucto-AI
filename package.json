@@ -10,7 +10,9 @@
     "start": "tsx src/server.ts",
     "stub": "tsx scripts/stub-endpoint.ts",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test --test-concurrency=1 test/*.test.ts"
+    "test": "tsx --test --test-concurrency=1 test/*.test.ts",
+    "login": "tsx src/cli.ts login",
+    "logout": "tsx src/cli.ts logout"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",

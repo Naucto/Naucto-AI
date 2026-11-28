@@ -8,7 +8,7 @@ import { decodeState, EditableGame, encodeState } from '@naucto/engine/headless'
 import * as Y from 'yjs';
 
 test('MCP edits its own save through the engine, keeps user saves isolated and merges locally', async () => {
-  const token = `naucto_k_${'e'.repeat(64)}`;
+  const token = `naucto_at_${'e'.repeat(64)}`;
   const project = '00000000-0000-4000-8000-000000000005';
   const start = new Y.Doc();
   const seeded = new EditableGame(start);

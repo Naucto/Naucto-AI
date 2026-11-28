@@ -8,6 +8,7 @@ import { z } from 'zod';
 import * as Y from 'yjs';
 import { aiContext, decodeState, EditableGame, encodeState } from '@naucto/engine/headless';
 import { applyOperations } from './apply.js';
+import { readTokens, TokenSource } from './credentials.js';
 import { differences, mergeSaves } from './merge.js';
 import { configured, generate, generationSchema, GenerationQueue, type Ledger, providersFromEnv } from './generation.js';
 import { draftLevel, platformReachable } from './levels.js';
@@ -28,22 +29,25 @@ import { templates } from './templates.js';
 const backend = new URL(process.env.NAUCTO_BACKEND_URL ?? 'http://localhost:3000');
 const hosts = new Set((process.env.NAUCTO_MCP_HOSTS ?? 'localhost:3100,127.0.0.1:3100').split(','));
 const serviceSecret = process.env.AI_SERVICE_SECRET ?? '';
-// A long-lived assistant key, as the account owner issued it. It is the account's: it reaches every
-// project that account owns, with no per-project token, and never expires unless the owner gave it a
-// date. NAUCTO_PROJECT names which one to start on when the account owns several.
+// This machine's own connection to the owner's account, made once with `npm run login` (a code
+// typed on Naucto, the OAuth device flow). Its tokens renew themselves. NAUCTO_PROJECT names which
+// game to start on when the account owns several.
 //
 // The Host/Origin check above stops browsers, not clients: anything that can reach the port may
-// send a Host header it likes and no Origin at all. So lending this key to a request that arrived
-// without a credential would hand the owner's projects to whoever dialled in, and on the public
-// deployment that is anyone. Clients send their own key instead; this is for the single-user local
-// case, where the process reading .env is already the owner.
-const assistantKey = process.env.NAUCTO_KEY ?? '';
+// send a Host header it likes and no Origin at all. So lending this connection to a request that
+// arrived without a credential would hand the owner's projects to whoever dialled in, and on a
+// public deployment that is anyone. It is for the single-user local case only, where the process
+// is already the owner; remote clients send their own access token.
+/** The name this machine's own connection remembers its project choices under. */
+const LOCAL = 'this-machine';
+const saved = await readTokens();
+const ownConnection = saved ? new TokenSource(saved) : null;
 const assistantProject = process.env.NAUCTO_PROJECT ?? '';
 const bind = process.env.HOST ?? '127.0.0.1';
 const local = bind === '127.0.0.1' || bind === 'localhost' || bind === '::1';
-if (assistantKey && !local) {
+if (ownConnection && !local) {
   throw new Error(
-    'NAUCTO_KEY may only be used on a loopback bind: a remote caller cannot be told apart by a Host header, so lending the key would give it away. Bind to 127.0.0.1, or have clients send their own `Bearer naucto_k_…`.',
+    'The connection made with `npm run login` may only be used on a loopback bind: a remote caller cannot be told apart by a Host header, so lending it would give it away. Bind to 127.0.0.1, or have clients send their own `Bearer naucto_at_…`.',
   );
 }
 // Which project a credential is currently working on.
@@ -143,7 +147,7 @@ app.post('/mcp', async (req, res) => {
   }
   // The client's own credential, of either kind, and only that one. Falling back to the server's
   // key when a client sent something we did not recognise would serve identity A as identity B.
-  const sent = req.headers.authorization?.match(/^Bearer (naucto_k_[a-f0-9]{64})$/)?.[1];
+  const sent = req.headers.authorization?.match(/^Bearer (naucto_at_[a-f0-9]{64})$/)?.[1];
   if (sent) return serve(req, res, sent, { session, hint, remembered: selectionFor(sent, session) });
   if (req.headers.authorization) {
     res.status(401).json({ error: 'Unrecognised credential' });
@@ -155,14 +159,18 @@ app.post('/mcp', async (req, res) => {
   // otherwise `use_project` would report success and the next request would go somewhere else, and
   // the two would quietly disagree about which project the session is on.
   //
-  // So a choice that gets evicted from the map does not put this path back to being asked: an
-  // assistant key here is pinned to a single project, and the Backend refuses a hint contradicting
+  // So a choice that gets evicted from the map does not put this path back to being asked: the
+  // machine's connection here is pinned to a single project, and the Backend refuses a hint contradicting
   // it, so NAUCTO_PROJECT is the correct answer for it, not a fallback. Being asked to choose again
   // is what happens to a *client* credential whose chosen project stops being reachable.
-  if (assistantKey) {
-    return serve(req, res, assistantKey, { session, hint, remembered: selectionFor(assistantKey, session) || assistantProject });
+  if (ownConnection) {
+    let token: string;
+    try { token = await ownConnection.access(); }
+    catch (error) { res.status(401).json({ error: error instanceof Error ? error.message : 'Not connected' }); return; }
+    // Remembered under one name for this machine: the access token itself changes every hour.
+    return serve(req, res, token, { session, hint, remembered: selectionFor(LOCAL, session) || assistantProject }, LOCAL);
   }
-  res.status(401).json({ error: 'An account assistant key is required' });
+  res.status(401).json({ error: 'Not connected: run `npm run login`, or send `Authorization: Bearer naucto_at_…`' });
 });
 
 /** One authenticated request: check the credential, then build the MCP server around it. */
@@ -171,6 +179,8 @@ async function serve(
   res: Parameters<express.RequestHandler>[1],
   token: string,
   scope: { session: string; hint: string; remembered: string },
+  // What a session's project choice is remembered under: the token, or one name for this machine.
+  identity = token,
 ): Promise<void> {
   // Which project this session is working on. A header from the client wins and is authoritative, then a choice this session
   // made, then the environment default. So one session can move between the games a key reaches,
@@ -227,7 +237,7 @@ async function serve(
     // and it is the client's to correct.
     const unreachable = /does not reach that project|no longer/i.test(message);
     if (unreachable && scope.remembered && project === scope.remembered) {
-      forget(token, scope.session);
+      forget(identity, scope.session);
       mustChoose = true;
       project = '';
       chooseReason = 'The project this session was working on is no longer one this key reaches.';
@@ -325,7 +335,7 @@ async function serve(
     const connection = z.object({ projectId: z.string().uuid(), name: z.string().optional() }).parse(
       await call('connection', undefined, false, wanted),
     );
-    remember(token, scope.session, wanted);
+    remember(identity, scope.session, wanted);
     project = wanted;
     return text({ projectId: connection.projectId, name: connection.name ?? null, current: true });
   });

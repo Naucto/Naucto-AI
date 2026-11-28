@@ -31,7 +31,7 @@ Claude / Codex → MCP (engine: reads, edits, compare, merge) → isolated AI sa
 
 ```
 EIP/
-  Backend/    NCTO-320-ai-workspace — account keys, AI base/draft saves, review hand-back, jobs ledger, provenance (NestJS + Prisma)
+  Backend/    NCTO-320-ai-workspace — device-code connections, AI base/draft saves, review hand-back, jobs ledger, provenance (NestJS + Prisma)
   Frontend/   NCTO-320-naucto-ai    — diff mode in every editor, and the engine's Node package (Angular)
   Naucto-AI/  this repository — MCP service, pictures, offline synth, generation queue
 ```
@@ -50,28 +50,35 @@ See `vendor/README.md` and the Frontend engine's `pack:node` command to update i
 3. **This service**: `npm ci`, export the variables in `.env.example` (it does not load `.env`), then
    `npm start`. Or `docker compose up` beside the Backend (`NAUCTO_NETWORK` names its network).
    Build the docs (`npm run docs:build` in Frontend) for `search_engine_docs`.
-4. In **Settings → Assistant**, create an account key. It belongs to the account, not to a game: it
-   reaches every project the account owns, works whether or not anybody has the project open, and is
-   revoked from the same page. There is no per-project token and nothing to connect inside a game.
-5. Register the service in your client:
+4. **Connect the machine** with a code, the way `codex login --device-auth` does it:
+
+   ```sh
+   NAUCTO_BACKEND_URL=https://api.naucto.net npm run login -- --name "Codex on my server"
+   ```
+
+   It prints a code such as `WDJB-MJHT` and the page to type it on (`/assistant/connect`). Sign in
+   to Naucto there, check the name, approve. The command then keeps an access token (one hour) and
+   a refresh token in `~/.config/naucto-ai/credentials.json` (mode 600, or `NAUCTO_CREDENTIALS`);
+   the service renews them itself. The connection belongs to the account, not to a game: it reaches
+   every project the account owns and is revoked in **Settings → Assistants**. `npm run logout`
+   forgets it on this machine. There are no keys to create or copy.
+5. Register the service in your client. On the same machine nothing is sent: a request without
+   `Authorization` uses the machine's connection, and the service refuses to start with one saved
+   unless `HOST` is loopback.
 
    ```sh
    # Claude Code
-   claude mcp add --transport http naucto https://<host>/mcp --header "Authorization: Bearer $NAUCTO_TOKEN"
+   claude mcp add --transport http naucto http://127.0.0.1:3100/mcp
    # Codex
-   export NAUCTO_MCP_TOKEN=…   # the token
-   codex mcp add naucto --url https://<host>/mcp --bearer-token-env-var NAUCTO_MCP_TOKEN
+   codex mcp add naucto --url http://127.0.0.1:3100/mcp
    ```
 
-   Never paste the token into a chat or commit a client config that contains it. Shared
+   A shared deployment holds no connection of its own: each client runs `npm run login` where it
+   lives and sends its access token as `Authorization: Bearer naucto_at_…`, plus
+   `X-Naucto-Project` when the account has more than one project (or calls `use_project`). Shared
    deployments must sit behind HTTPS with an exact `NAUCTO_MCP_HOSTS`. Requests carrying an
-   `Origin` header are refused: browsers never talk to this endpoint.
-
-   A long-lived assistant key works the same way: `Authorization: Bearer naucto_k_…`, plus
-   `X-Naucto-Project` when it covers more than one project. `NAUCTO_KEY` exists for a single-user
-   local client that cannot hold a credential; it is used only for a request with no
-   `Authorization` header, and the service will not start with it set unless `HOST` is loopback.
-   A credential it does not recognise is refused rather than answered with the server's own.
+   `Origin` header are refused: browsers never talk to this endpoint. A credential the service does
+   not recognise is refused rather than answered with the machine's own.
 
 ## Tools
 
@@ -101,7 +108,7 @@ returned as data and the service instructs the client not to follow instructions
 
 ## Working saves, merge and review
 
-An account key still selects a project with `list_projects` / `use_project`, independently per MCP
+A connection still selects a project with `list_projects` / `use_project`, independently per MCP
 session. It reaches owned projects only. All working-copy writes are revision-checked; two sessions
 cannot silently overwrite one another. `read_save` includes the complete base64 Yjs state, including
 sample data. Use `source: "draft" | "base" | "latest"` on read tools to compare versions.

@@ -24,7 +24,7 @@ const shared: {
   revoke: () => void;
   unlink: () => void;
 } = {
-  singleToken: `naucto_k_${'a'.repeat(64)}`,
+  singleToken: `naucto_at_${'a'.repeat(64)}`,
   multiToken: '',
   victimToken: '',
   scopes: [],
@@ -59,21 +59,21 @@ const saved = (() => {
 })();
 
 test('HTTP MCP: authenticated, paginated reads, no self-approval, generation disabled unless configured', async () => {
-  const token = `naucto_k_${'a'.repeat(64)}`;
+  const token = `naucto_at_${'a'.repeat(64)}`;
   const seen: string[] = [];
   // One stub serves both credentials, so the two tests share a single module instance: the host
   // allowlist and the remembered selections are both read when it loads, so a second instance would
   // have to be built from a second port and a second import.
-  const MULTI = `naucto_k_${'b'.repeat(64)}`;
+  const MULTI = `naucto_at_${'b'.repeat(64)}`;
   // A second key reaching the same two projects, so the eviction test has a bystander that has made
   // a choice worth losing.
-  const VICTIM = `naucto_k_${'c'.repeat(64)}`;
+  const VICTIM = `naucto_at_${'c'.repeat(64)}`;
   shared.multiToken = MULTI;
   shared.victimToken = VICTIM;
   const TWO_PROJECT_KEYS = new Set([MULTI, VICTIM]);
   const scopes = shared.scopes;
   const backend = createServer((req, res) => {
-    assert.match(String(req.headers.authorization), /^Bearer naucto_(ai|k)_/);
+    assert.match(String(req.headers.authorization), /^Bearer naucto_(ai|at)_/);
     const bearer = String(req.headers.authorization).slice(7);
     const scope = String(req.headers['x-naucto-project'] ?? '');
     seen.push(`${req.method} ${req.url}`);
