@@ -13,39 +13,40 @@ only an explicit `read_save` exports the full native snapshot, so large samples 
 
 `compare_saves` reports three-way differences; `merge_latest_save` imports independent user changes
 and asks for explicit `draft`/`latest` choices on conflicts. A large imported audio bank can be taken
-whole, including samples and references. A person reviews the draft against their current document
-in a separate editor flow. The Backend exposes preview and prepare/save/confirm APIs for that future
-frontend; this change does not implement its UI. After a reviewed result is actually saved, accepted
-and rejected work is reset in the AI copy and unreviewed work is retained.
+whole, including samples and references. All of this runs here, with the engine: the Backend only
+keeps the states (`base`, `draft`) and hands out the latest user save; it never reads inside them.
+
+A person reviews the draft in the editor's diff mode: the draft is set against the open document,
+each change accepted or rejected (a code hunk, a sprite, a map area, a sound entry, a net rule), the
+kept ones written through the normal editing session. The editor then hands back the next base and
+the next draft, so a rejected change is not offered again and an undecided one stays.
 
 ```text
-Claude / Codex → MCP → isolated AI save (Backend/PostgreSQL)
-                         ↕ compare / three-way merge
-                   latest saved user project
-                         ↑ human review → ordinary save → confirmation
+Claude / Codex → MCP (engine: reads, edits, compare, merge) → isolated AI save (Backend/PostgreSQL)
+                                                                   ↕
+                   editor diff mode (accept / reject) → open document → ordinary save
 ```
 
 ## Repositories
 
 ```
 EIP/
-  Backend/    feat/naucto-ai  — AI/base saves, three-way merge, human review, jobs ledger and provenance (NestJS + Prisma)
-  Frontend/   feat/naucto-ai  — legacy proposal UI; new working-save review UI is a separate future integration (Angular)
+  Backend/    NCTO-320-ai-workspace — account keys, AI base/draft saves, review hand-back, jobs ledger, provenance (NestJS + Prisma)
+  Frontend/   NCTO-320-naucto-ai    — diff mode in every editor, and the engine's Node package (Angular)
   Naucto-AI/  this repository — MCP service, pictures, offline synth, generation queue
 ```
 
 The offline synth, MIDI importer, audio transcriber and sample codec are imported from
-`@naucto/engine/sound`, the same engine sources as the Frontend. The Backend reads saved
-documents through `@naucto/engine/headless` (`Game` + `aiContext`). Both services pin the same
-Node distribution under `vendor/`; there are no copied engine source files to synchronise.
+`@naucto/engine/sound`, the same engine sources as the Frontend, and saves are read and written
+through `@naucto/engine/headless` (`EditableGame`, `aiContext`). The Node distribution is pinned
+under `vendor/`; there are no copied engine source files to synchronise.
 See `vendor/README.md` and the Frontend engine's `pack:node` command to update it.
 
 ## Running it
 
 1. **Backend**: apply migrations (`npx prisma migrate deploy`) and set `AI_SERVICE_SECRET` (any long
    random value; generation stays disabled without it) and optionally `AI_JOBS_PER_PROJECT_HOUR`.
-2. **Frontend**: unchanged by this backend/MCP migration. The working-save review API is ready
-   for a future editor design; the existing UI still reviews historical proposals only.
+2. **Frontend**: the editor's DIFF switch compares the project with "AI changes" (the draft).
 3. **This service**: `npm ci`, export the variables in `.env.example` (it does not load `.env`), then
    `npm start`. Or `docker compose up` beside the Backend (`NAUCTO_NETWORK` names its network).
    Build the docs (`npm run docs:build` in Frontend) for `search_engine_docs`.
@@ -120,13 +121,11 @@ applied immediately to the AI save and do not create proposal records. Raw saves
 human locks or historical provenance receipts. Limits are 16 MiB decoded per native save and 1 MiB
 per code editing operation.
 
-A human review freezes the working copy until the reviewed document is normally saved and confirmed,
-or the unsaved review is deliberately cancelled. `pendingReviewId` identifies recovery work. The
-assistant cannot confirm, cancel or approve that review, publish or manage the user project.
+Every write names the revision it read: a concurrent write or a review in between refuses it, and
+the assistant reads again. The assistant cannot review, approve, publish or write the user project.
 
-See `Backend/docs/ai-working-save.md` for the future frontend contract and interruption handling.
-Historical proposal rows and human review routes are retained for existing data; the old MCP
-proposal-creation endpoint returns 410.
+The Backend's routes are described in its OpenAPI document (`/ai/mcp/*` for this service,
+`/ai/projects/:id/workspace*` for the editor).
 
 ## Specialist generation
 

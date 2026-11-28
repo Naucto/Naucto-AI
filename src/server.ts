@@ -6,7 +6,9 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import express from 'express';
 import { z } from 'zod';
 import * as Y from 'yjs';
-import { Game, encodeState } from '@naucto/engine/headless';
+import { aiContext, decodeState, EditableGame, encodeState } from '@naucto/engine/headless';
+import { applyOperations } from './apply.js';
+import { differences, mergeSaves } from './merge.js';
 import { configured, generate, generationSchema, GenerationQueue, type Ledger, providersFromEnv } from './generation.js';
 import { draftLevel, platformReachable } from './levels.js';
 import { convertMidi, readMidi } from '@naucto/engine/sound';
@@ -16,7 +18,7 @@ import {
 } from './native.js';
 import { Canvas, gridPicture, image, sideBySide, stacked, tiled } from './render.js';
 import {
-  bake, decodeWav, instrumentOf, patternOf, measure, pianoRollOf, projectDraft, renderDraft, soundDraftSchema, soundPictures, transcribeRecording,
+  bake, decodeWav, instrumentOf, patternOf, measure, pianoRollOf, projectDraft, renderDraft, sfxOf, songOf, soundDraftSchema, soundPictures, transcribeRecording,
 } from './sound.js';
 import {
   findSheet, gridOfRows, mapGrid, paint, pixelOperation, rowsSchema, sheetGrid, spriteStats, toRows, transform, transformSchema,
@@ -214,7 +216,7 @@ async function serve(
   // everything else says which project to pick. Refusing the connection instead would leave the
   // model with no tool to call and nothing to pick from.
   try {
-    z.object({ projectId: z.number().int(), userId: z.number().int() }).parse(await call('connection'));
+    z.object({ projectId: z.string().uuid(), userId: z.string().uuid() }).parse(await call('connection'));
   } catch (error) {
     const message = error instanceof Error ? error.message : '';
     // A project this credential no longer reaches — a project deleted or no longer owned. If the
@@ -248,20 +250,29 @@ async function serve(
     fail: async (id, error) => { await call(`jobs/${id}/fail`, { error }, true); },
   };
   const saveSourceSchema = z.enum(['draft', 'base', 'latest']);
-  const context = async (source: 'draft' | 'base' | 'latest' = 'draft'): Promise<{ hash: string; content: Context; revision: number; pendingReviewId?: string | null }> =>
-    call(`workspace?source=${source}`) as Promise<{ hash: string; content: Context; revision: number; pendingReviewId?: string | null }>;
-  // A saved project may contain megabytes of samples. Only explicit read_save exports its bytes.
-  const compactSave = (response: unknown) => z.object({
-    revision: z.number().int(), hash: z.string(), pendingReviewId: z.string().nullable().optional(),
-  }).parse(response);
-  const editSave = async (edit: (game: Game) => void) => {
-    const current = z.object({ revision: z.number().int(), snapshot: z.string() }).parse(await call('workspace'));
-    const doc = new Y.Doc();
+  const saveSchemaIn = z.object({ source: saveSourceSchema, revision: z.number().int(), snapshot: z.string(), updatedAt: z.string().nullable() });
+  /** A state as the server keeps it: the bytes, read here with the engine, never on the server. */
+  const readSave = async (source: 'draft' | 'base' | 'latest' = 'draft') => saveSchemaIn.parse(await call(`workspace?source=${source}`));
+  const context = async (source: 'draft' | 'base' | 'latest' = 'draft'): Promise<{ hash: string; content: Context; revision: number; pendingReviewId?: string | null }> => {
+    const save = await readSave(source);
+    const doc = decodeState(save.snapshot);
     try {
-      Y.applyUpdate(doc, Buffer.from(current.snapshot, 'base64'));
-      const game = new Game(doc);
-      game.transact(() => edit(game));
-      return compactSave(await call('workspace', { revision: current.revision, snapshot: encodeState(doc) }));
+      return { hash: sha(Buffer.from(save.snapshot, 'base64')), content: aiContext(doc) as unknown as Context, revision: save.revision, pendingReviewId: null };
+    } finally { doc.destroy(); }
+  };
+  // A saved project may contain megabytes of samples. Only explicit read_save exports its bytes.
+  const compactSave = (response: unknown) => {
+    const save = saveSchemaIn.parse(response);
+    return { revision: save.revision, hash: sha(Buffer.from(save.snapshot, 'base64')) };
+  };
+  const writeSave = async (revision: number, snapshot: string, base?: string) => compactSave(await call('workspace', { revision, snapshot, ...(base ? { base } : {}) }));
+  const editSave = async (edit: (game: EditableGame, doc: Y.Doc) => void) => {
+    const current = await readSave('draft');
+    const doc = decodeState(current.snapshot);
+    try {
+      const game = new EditableGame(doc);
+      game.transact(() => edit(game, doc));
+      return writeSave(current.revision, encodeState(doc));
     } finally { doc.destroy(); }
   };
 
@@ -279,22 +290,21 @@ async function serve(
     // one was chosen — leaving a model that wanted to switch with nothing to switch to, and no way
     // to learn the alternatives exist. The current choice is reported alongside, not filtered by.
     const projects = z.array(z.object({
-      projectId: z.number().int(), userId: z.number().int(), name: z.string(),
-      contextUpdatedAt: z.string().nullable(), contextAgeMs: z.number().nullable(), pendingProposals: z.number().int().nonnegative(),
+      projectId: z.string().uuid(), name: z.string(), draftUpdatedAt: z.string().nullable(),
     })).parse(await call('projects', undefined, false, ''));
     return text({
       projects,
       // Which one the next call will act on, so a model that has already chosen does not have to
       // re-choose, and one that has not can see the state it is in.
-      currentProjectId: project ? Number(project) : null,
-      note: 'A null contextUpdatedAt means the project has never been saved, so there is nothing to work from yet. contextAgeMs is how old the last save is, and unsaved edits of an open editor are not in it. The AI working copy can be newer: compare_saves reports both sides against their common base.',
+      currentProjectId: project || null,
+      note: 'draftUpdatedAt is when your AI working copy was last written, null before you wrote any. It starts from the latest user save the first time you read it; compare_saves reports both sides against their common base.',
       multiProject: projects.length > 1,
     });
   });
 
   server.registerTool('use_project', {
     description: `Work on one of the projects this key reaches. Call list_projects first. Every other tool reads and writes whichever project was chosen last, so this is how a session moves between the games a key covers. An id this key may not reach is refused, and so is one belonging to somebody else. ${UNTRUSTED}`,
-    inputSchema: { projectId: z.number().int() },
+    inputSchema: { projectId: z.string().uuid() },
     annotations: { readOnlyHint: false, destructiveHint: false },
   }, async ({ projectId }) => {
     // Listed with no project hint, deliberately. The Backend narrows its reachability list to the
@@ -302,17 +312,17 @@ async function serve(
     // with that one project — and every other project the key reaches then looks out of bounds. A
     // session that had chosen once could never move again, and `list_projects` would quietly report
     // a single project.
-    const projects = z.array(z.object({ projectId: z.number().int() })).parse(await call('projects', undefined, false, ''));
+    const projects = z.array(z.object({ projectId: z.string().uuid() })).parse(await call('projects', undefined, false, ''));
     // Checked against what the key may actually reach, rather than sent straight through: a header
     // naming a project this key cannot open must fail here, not as an opaque refusal later.
-    if (!projects.some(entry => entry.projectId === projectId)) {
+    if (!projects.some(entry => entry.projectId === projectId.toLowerCase())) {
       throw new Error(`${projectId} is not one of the projects this key reaches. Pick one from list_projects.`);
     }
-    const wanted = String(projectId);
+    const wanted = projectId.toLowerCase();
     // Confirmed against the Backend before it is remembered, so a selection is never something the
     // next call would be refused for. The Backend is what refuses a project the key does not
     // reach, so that refusal surfaces here, at the choice.
-    const connection = z.object({ projectId: z.number().int(), name: z.string().optional() }).parse(
+    const connection = z.object({ projectId: z.string().uuid(), name: z.string().optional() }).parse(
       await call('connection', undefined, false, wanted),
     );
     remember(token, scope.session, wanted);
@@ -431,14 +441,27 @@ async function serve(
 
   server.registerTool('compare_saves', {
     description: 'Compare common base, AI draft and latest saved user project. Returns changed unit ids, hashes and conflicts without changing any save. Sound and graphics banks are atomic to preserve references.', annotations: read,
-  }, async () => text(await call('workspace/compare')));
+  }, async () => {
+    const [base, draft, latest] = await Promise.all([readSave('base'), readSave('draft'), readSave('latest')]);
+    return text({
+      revision: draft.revision,
+      latestHash: sha(Buffer.from(latest.snapshot, 'base64')),
+      changes: differences(base.snapshot, draft.snapshot, latest.snapshot),
+    });
+  });
 
   server.registerTool('merge_latest_save', {
     description: 'Bring the latest user save into the AI draft with a three-way merge. Independent edits merge automatically. Unresolved conflicts return without writing. Resolve each conflicting unit with draft or latest; large audio imports can be taken as a complete bank. This never changes the user project.',
     inputSchema: { revision: z.number().int().positive(), latestHash: z.string().regex(/^[a-f0-9]{64}$/), resolutions: z.record(z.enum(['draft', 'latest'])).optional() },
-  }, async input => {
-    const result = await call('workspace/merge', input) as Record<string, unknown>;
-    return text({ ...result, ...(result.save ? { save: compactSave(result.save) } : {}) });
+  }, async ({ revision, latestHash, resolutions }) => {
+    const [base, draft, latest] = await Promise.all([readSave('base'), readSave('draft'), readSave('latest')]);
+    if (draft.revision !== revision) throw new Error('AI save changed; read it again');
+    if (sha(Buffer.from(latest.snapshot, 'base64')) !== latestHash) throw new Error('User save changed; compare again before merging');
+    const merged = mergeSaves(base.snapshot, draft.snapshot, latest.snapshot, resolutions ?? {});
+    if (!merged.snapshot) return text({ revision, merged: false, conflicts: merged.conflicts });
+    // The latest user save becomes the base: what the draft now starts from.
+    const save = await writeSave(revision, merged.snapshot, latest.snapshot);
+    return text({ revision: save.revision, save, merged: true, conflicts: [] });
   });
 
   server.registerTool('save_project', {
@@ -448,9 +471,15 @@ async function serve(
     if ((snapshot !== undefined) === (operations !== undefined)) throw new Error('Supply exactly one of snapshot or operations');
     const declared = await context();
     if (declared.revision !== revision) throw new Error('AI save changed; read it again');
-    const edits = operations?.map(operation => operation.kind === 'net_permissions' && operation.expect === undefined
+    if (snapshot !== undefined) return text(await writeSave(revision, snapshot));
+    const edits = (operations ?? []).map(operation => operation.kind === 'net_permissions' && operation.expect === undefined
       ? { ...operation, expect: netPermissionExpectation(declared.content, operation.path) } : operation);
-    return text(compactSave(await call('workspace', { revision, ...(snapshot !== undefined ? { snapshot } : { operations: edits }) })));
+    const current = await readSave('draft');
+    const doc = decodeState(current.snapshot);
+    try {
+      applyOperations(new EditableGame(doc), doc as never, declared.content, edits);
+      return text(await writeSave(revision, encodeState(doc)));
+    } finally { doc.destroy(); }
   });
 
   server.registerTool('write_code', {
@@ -499,14 +528,17 @@ async function serve(
       game.samples.set(sample.id, sample.data);
     }
     for (const instrument of draft.instruments) game.setInstrument(instrumentOf(instrument));
-    for (const pattern of draft.patterns) game.setPattern(patternOf(pattern));
+    const patterns = new Map(draft.patterns.map(raw => { const pattern = patternOf(raw); return [pattern.id, pattern] as const; }));
     if (category === 'MUSIC') {
       if (!draft.song) throw new Error('Music needs a song sequence');
-      game.setSong(slot, draft.song);
+      for (const pattern of patterns.values()) game.setPattern(pattern);
+      // Laid out on the timeline one after the other, as the editor shows a music.
+      game.setSong(slot, songOf(draft.song, patterns));
     } else {
-      const first = draft.patterns[0]?.['id'];
-      if (typeof first !== 'string') throw new Error('SFX needs a pattern id');
-      game.sfx.set(String(slot), first);
+      // A sound effect holds its own notes now: the first pattern of the draft is them.
+      const first = [...patterns.values()][0];
+      if (!first) throw new Error('SFX needs a pattern');
+      game.setSfx(slot, sfxOf(first));
     }
   })));
 

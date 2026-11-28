@@ -68,7 +68,7 @@ test('a project slot becomes a draft with everything it uses', () => {
   const draft = projectDraft({
     palette: [], code: [], sheets: [], maps: [], catalog: {}, levels: {}, locks: {}, samples: [],
     instruments: { lead: JSON.stringify(lead), other: '{}' }, patterns: { a: JSON.stringify(a) },
-    songs: { '0': JSON.stringify({ name: 'theme', sequence: ['a', 'a', null], loop: true, loopStart: 0 }) }, sfx: { '3': 'a' },
+    songs: { '0': JSON.stringify({ name: 'theme', bpm: 120, blocks: [{ id: 'b', pattern: 'a', start: 0, repeat: 2, track: 0 }], tracks: [''], sfxVoices: 1, loop: true, loopStart: 0 }) }, sfx: {},
   }, 'MUSIC', 0);
   assert.deepEqual(draft.song?.sequence, ['a', 'a']);
   assert.equal(draft.patterns.length, 1);

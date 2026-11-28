@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { EditableGame, encodeState } from '@naucto/engine/headless';
+import * as Y from 'yjs';
 import { createServer, type RequestListener } from 'node:http';
 import { once } from 'node:events';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -11,18 +13,22 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
  * that, and that a client's own key is used in preference to the server's.
  */
 const KEY = `naucto_k_${'b'.repeat(64)}`;
-const content = {
-  palette: ['#000000'], code: [], samples: [], instruments: {}, patterns: {}, songs: {}, sfx: {},
-  levels: {}, catalog: {}, locks: {}, sheets: [], maps: [],
-};
+/** A real saved game, as the server hands states out. */
+const saved = (() => {
+  const doc = new Y.Doc();
+  new EditableGame(doc).seedDefaults();
+  const state = encodeState(doc);
+  doc.destroy();
+  return state;
+})();
 
 test('credentials: a client key is used, a stranger gets nothing, and the key is loopback-only', async () => {
   const borrows: string[] = [];
   const backend = createServer((req, res) => {
     borrows.push(String(req.headers.authorization));
     res.setHeader('content-type', 'application/json');
-    if (req.url === '/ai/mcp/connection') res.end(JSON.stringify({ projectId: 7, userId: 1 }));
-    else if (req.url === '/ai/mcp/workspace?source=draft') res.end(JSON.stringify({ revision: 1, hash: 'a'.repeat(64), snapshot: 'AA==', content }));
+    if (req.url === '/ai/mcp/connection') res.end(JSON.stringify({ projectId: '00000000-0000-4000-8000-000000000007', userId: '00000000-0000-4000-8000-000000000001', name: 'Solo', expiresAt: null }));
+    else if (req.url === '/ai/mcp/workspace?source=draft') res.end(JSON.stringify({ source: 'draft', revision: 1, snapshot: saved, updatedAt: null }));
     else { res.statusCode = 404; res.end('{}'); }
   }).listen(0, '127.0.0.1');
   await once(backend, 'listening');

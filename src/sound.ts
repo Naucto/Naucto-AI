@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { convertMidi, type MidiImport, writeMidi } from '@naucto/engine/sound';
-import { defaultInstrument, type Instrument, type Pattern, type Song, VOICES } from '@naucto/engine/sound';
+import { defaultInstrument, type Instrument, type Pattern, patternBars, type Sfx, type Song, VOICES } from '@naucto/engine/sound';
 import { decodeSample, encodeSample, MAX_SAMPLE_SECONDS, SAMPLE_RATE, toSampleBytes } from '@naucto/engine/sound';
 import { Sequencer } from '@naucto/engine/sound';
 import { SynthCore } from '@naucto/engine/sound';
@@ -44,13 +44,47 @@ export function patternOf(raw: Record<string, unknown>): Pattern {
   return { slot: 0, name: pattern.id, bpm: 120, stepsPerBeat: 4, steps: 32, ...pattern } as Pattern;
 }
 
+/**
+ * A draft's song as the editor's timeline holds it: the sequence laid out as blocks one after the
+ * other on a single track, a pattern played twice in a row taken as one block repeated.
+ */
+export function songOf(draft: NonNullable<SoundDraft['song']>, patterns: ReadonlyMap<string, Pattern>): Song {
+  const blocks: Song['blocks'] = [];
+  let start = 0;
+  draft.sequence.forEach((id, i) => {
+    const pattern = patterns.get(id);
+    if (!pattern) throw new Error(`The song names pattern ${id}, which is not in the draft`);
+    const last = blocks.at(-1);
+    if (last?.pattern === id) last.repeat += 1;
+    else blocks.push({ id: `b${i}`, pattern: id, start, repeat: 1, track: 0 });
+    start += patternBars(pattern);
+  });
+  const first = patterns.get(draft.sequence[0] ?? '');
+  return {
+    name: draft.name, bpm: first?.bpm ?? 120, blocks, tracks: [''], sfxVoices: 1,
+    loop: draft.loop, loopStart: draft.loopStart,
+  };
+}
+
+/** A pattern as a sound effect: its notes, length and tempo under a name. */
+export function sfxOf(pattern: Pattern): Sfx {
+  return { name: pattern.name, bpm: pattern.bpm, stepsPerBeat: pattern.stepsPerBeat, steps: pattern.steps, notes: pattern.notes };
+}
+
+/** The sequence a stored song plays, block by block in time order with its repeats. */
+export function sequenceOf(song: Song): string[] {
+  return [...song.blocks].sort((a, b) => a.start - b.start || a.track - b.track).flatMap(block => Array.from({ length: block.repeat }, () => block.pattern));
+}
+
 /** A draft from what is already in the project: a MUSIC or SFX slot and everything it uses. */
 export function projectDraft(context: Context, category: 'MUSIC' | 'SFX', slot: number): SoundDraft {
   const stored = (category === 'MUSIC' ? context.songs : context.sfx)[String(slot)];
   if (!stored) throw new Error(`Nothing in ${category} slot ${slot}`);
   const song = category === 'MUSIC' ? JSON.parse(stored) as Song : null;
-  const ids = song ? song.sequence.filter((id): id is string => !!id) : [stored];
-  const patterns = ids.map(id => {
+  // An SFX is its own notes now: it stands in the draft as a pattern of its own.
+  const sfxPattern = song ? null : { id: `sfx${slot}`, ...(JSON.parse(stored) as Record<string, unknown>) };
+  const ids = song ? sequenceOf(song) : [];
+  const patterns: Record<string, unknown>[] = sfxPattern ? [sfxPattern] : ids.map(id => {
     const raw = context.patterns[id];
     if (!raw) throw new Error(`Pattern ${id} is missing`);
     return JSON.parse(raw) as Record<string, unknown>;
@@ -118,7 +152,7 @@ export function renderDraft(draft: SoundDraft, options: { as: 'MUSIC' | 'SFX'; m
   const writtenSeconds = offset;
 
   if (options.as === 'SFX') sequencer.playSfx(patterns.get(order[0]!)!, 0, 1);
-  else sequencer.playSong({ name: draft.song?.name ?? 'draft', sequence: order, loop: false, loopStart: 0 }, false, 0);
+  else sequencer.playSong(songOf({ name: draft.song?.name ?? 'draft', sequence: order, loop: false, loopStart: 0 }, patterns), false, 0);
   const tail = Math.max(0.1, ...[...instruments.values()].map(i => i.env.release)) + 0.05;
   const limit = Math.round(Math.min(maxSeconds, writtenSeconds + tail + 0.1) * rate);
   const left = new Float32Array(limit), right = new Float32Array(limit);

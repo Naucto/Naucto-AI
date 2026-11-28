@@ -4,38 +4,38 @@ import { once } from 'node:events';
 import { createServer, type RequestListener } from 'node:http';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { Game, aiContext, encodeState } from '@naucto/engine/headless';
+import { decodeState, EditableGame, encodeState } from '@naucto/engine/headless';
 import * as Y from 'yjs';
 
-test('MCP edits a native AI save through the engine, keeps user saves isolated and passes merge choices', async () => {
+test('MCP edits its own save through the engine, keeps user saves isolated and merges locally', async () => {
   const token = `naucto_k_${'e'.repeat(64)}`;
-  let doc = new Y.Doc();
-  new Game(doc).addFile('main', 'base', 'main');
-  const canonical = encodeState(doc);
+  const project = '00000000-0000-4000-8000-000000000005';
+  const start = new Y.Doc();
+  const seeded = new EditableGame(start);
+  seeded.seedDefaults();
+  const file = seeded.files.find(held => held.name === 'main')!;
+  seeded.transact(() => { file.text.delete(0, file.text.length); file.text.insert(0, 'base'); });
+  const canonical = encodeState(start);
+  let draft = canonical;
+  let base = canonical;
   let revision = 1;
-  const writes: string[] = [];
+  const writes: { base?: string }[] = [];
   const backend = createServer(async (req, res) => {
     res.setHeader('content-type', 'application/json');
     assert.equal(req.headers.authorization, `Bearer ${token}`);
-    const data = () => ({ revision, snapshot: encodeState(doc), hash: 'a'.repeat(64), content: aiContext(new Game(doc)), pendingReviewId: null });
-    if (req.url === '/ai/mcp/connection') { res.end(JSON.stringify({ projectId: 1, userId: 1 })); return; }
+    if (req.url === '/ai/mcp/connection') { res.end(JSON.stringify({ projectId: project, userId: project, name: 'Cave', expiresAt: null })); return; }
     if (req.method === 'GET' && req.url?.startsWith('/ai/mcp/workspace')) {
-      if (req.url.endsWith('/compare')) res.end(JSON.stringify({ revision, latestHash: 'b'.repeat(64), changes: [{ id: 'sound', conflict: true }] }));
-      else if (req.url.includes('source=latest')) {
-        const user = new Y.Doc(); Y.applyUpdate(user, Buffer.from(canonical, 'base64'));
-        res.end(JSON.stringify({ ...data(), content: aiContext(new Game(user)), snapshot: canonical })); user.destroy();
-      } else res.end(JSON.stringify(data()));
+      const source = new URL(req.url, 'http://x').searchParams.get('source') ?? 'draft';
+      const snapshot = source === 'latest' ? canonical : source === 'base' ? base : draft;
+      res.end(JSON.stringify({ source, revision, snapshot, updatedAt: null }));
       return;
     }
     const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(Buffer.from(chunk));
-    const body = JSON.parse(Buffer.concat(chunks).toString()) as { revision: number; snapshot?: string; resolutions?: unknown; latestHash?: string };
+    const body = JSON.parse(Buffer.concat(chunks).toString()) as { revision: number; snapshot: string; base?: string };
     if (body.revision !== revision) { res.statusCode = 409; res.end(JSON.stringify({ message: 'AI save changed' })); return; }
-    if (req.url === '/ai/mcp/workspace/merge') { res.end(JSON.stringify({ merged: true, resolutions: body.resolutions, latestHash: body.latestHash })); return; }
     assert.equal(req.url, '/ai/mcp/workspace');
-    assert.equal(typeof body.snapshot, 'string');
-    const next = new Y.Doc(); Y.applyUpdate(next, Buffer.from(body.snapshot!, 'base64'));
-    doc.destroy(); doc = next; revision++; writes.push(req.url!);
-    res.end(JSON.stringify(data()));
+    draft = body.snapshot; if (body.base) base = body.base; revision++; writes.push({ base: body.base });
+    res.end(JSON.stringify({ source: 'draft', revision, snapshot: draft, updatedAt: null }));
   }).listen(0, '127.0.0.1');
   await once(backend, 'listening');
   const upstream = backend.address(); assert.ok(upstream && typeof upstream === 'object');
@@ -55,30 +55,36 @@ test('MCP edits a native AI save through the engine, keeps user saves isolated a
       assert.notEqual(response.isError, true, JSON.stringify(response.content));
       return JSON.parse((response.content as { text: string }[])[0]!.text) as Record<string, unknown>;
     };
-    const firstWrite = await call('write_code', { fileId: 'main', text: 'AI code' });
+    const firstWrite = await call('write_code', { fileId: file.id, text: 'AI code' });
     assert.equal('snapshot' in firstWrite || 'content' in firstWrite, false, 'writes must not flood the model with native sample bytes');
     await call('write_code', { fileId: 'helper', name: 'helper', text: 'return 1' });
-    assert.equal((await call('read_code', { fileId: 'main' })).text, 'AI code');
-    assert.equal((await call('read_code', { fileId: 'main', source: 'latest' })).text, 'base');
+    assert.equal((await call('read_code', { fileId: file.id })).text, 'AI code');
+    assert.equal((await call('read_code', { fileId: file.id, source: 'latest' })).text, 'base');
     await call('write_pixels', { sheetId: '0', changes: [{ x: 0, y: 0, colour: 5 }] });
     await call('write_tiles', { mapId: '0', changes: [{ x: 1, y: 0, sprite: 2 }] });
     await call('write_sound', { category: 'SFX', slot: 0, draft: { instruments: [{ id: 'lead' }], patterns: [{ id: 'p', notes: [] }], samples: [{ id: 'pcm', data: 'AQID' }] } });
-    const game = new Game(doc);
-    assert.equal(game.getPixel(0, 0), 5); assert.equal(game.maps[0]!.getTile(1, 0), 2);
-    assert.equal(game.sfx.get('0'), 'p');
-    assert.equal(game.samples.get('pcm'), 'AQID', 'samples keep the engine native base64-string format');
+    const saved = decodeState(draft);
+    const game = new EditableGame(saved);
+    assert.equal(game.sheets[0]!.getPixel(0, 0), 5); assert.equal(game.maps[0]!.getTile(1, 0), 2);
+    assert.ok(game.getSfx().has('0'));
+    assert.equal(game.getSamples().get('pcm'), 'AQID', 'samples keep the engine native base64-string format');
+    saved.destroy();
     const compared = await call('compare_saves', {});
-    const merged = await call('merge_latest_save', { revision, latestHash: compared.latestHash, resolutions: { sound: 'latest' } });
-    assert.deepEqual(merged.resolutions, { sound: 'latest' });
+    assert.ok((compared.changes as { id: string }[]).some(change => change.id === 'code:helper'));
+    const merged = await call('merge_latest_save', { revision, latestHash: compared.latestHash });
+    assert.equal(merged.merged, true);
+    assert.equal(writes.at(-1)?.base, canonical, 'a merge moves the base to the latest user save');
+    const context = await call('read_project', {});
+    await call('save_project', { revision: context.revision, operations: [{ kind: 'code', fileId: file.id, before: 'AI code', after: 'AI code 2' }] });
+    assert.equal((await call('read_code', { fileId: file.id })).text, 'AI code 2');
     const stale = await client.callTool({ name: 'save_project', arguments: { revision: 1, snapshot: canonical } });
     assert.equal(stale.isError, true);
-    assert.equal(writes.length, 5);
-    const user = new Y.Doc(); Y.applyUpdate(user, Buffer.from(canonical, 'base64'));
-    assert.equal(new Game(user).files[0]!.text.toString(), 'base'); user.destroy();
+    const user = decodeState(canonical);
+    assert.equal(new EditableGame(user).files.find(held => held.name === 'main')!.text.toString(), 'base'); user.destroy();
   } finally {
     await client.close();
     await new Promise<void>(resolve => server.close(() => resolve()));
     await new Promise<void>(resolve => backend.close(() => resolve()));
-    doc.destroy();
+    start.destroy();
   }
 });
