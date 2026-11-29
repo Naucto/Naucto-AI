@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { createServer, type RequestListener } from 'node:http';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -232,4 +233,14 @@ test('two states of different revisions are never compared', async () => {
     assert.equal((await call('list_changes')).revision, held.revision);
     assert.equal(moves, 0);
   } finally { for (const each of restore) each(); }
+});
+
+test('the README lists every tool, and which of them write', async () => {
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const listed = new Map([...readme.matchAll(/^\| `(\w+)` \| (👁️|✏️) \|/gmu)].map(([, name, mark]) => [name, mark]));
+  const { tools } = await client.listTools();
+  assert.deepEqual([...listed.keys()].sort(), tools.map(tool => tool.name).sort());
+  assert.ok(readme.includes(`${tools.length} tools.`));
+  // Choosing a game is remembered, and writes nothing of it.
+  for (const { name, annotations } of tools) if (name !== 'use_project') assert.equal(listed.get(name), annotations?.readOnlyHint ? '👁️' : '✏️', name);
 });
