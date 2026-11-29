@@ -209,6 +209,16 @@ test('the reference comes with the engine, searched by words', async () => {
   await call('read_engine_doc', { name: ((index.pages as Answer[])[2]!).slug as string });
 });
 
+test('a sound is listed by what changes in it, and not at all where nothing does', async () => {
+  await call('write_instruments', { instruments: [{ id: 'harp', duty: 0.5, volume: 0.8 }] });
+  held.base = held.draft; held.revision++;
+  const listed = async () => (await call('list_changes', { editor: 'sound' })).changes as Answer[];
+  await call('write_instruments', { instruments: [{ volume: 0.8, id: 'harp', duty: 0.5 }] });
+  assert.deepEqual(await listed(), [], 'written anew as it was');
+  await call('write_instruments', { instruments: [{ id: 'harp', duty: 0.25, volume: 0.8 }] });
+  assert.deepEqual((await listed()).map(each => [each.setting, each.before, each.after]), [['duty', 0.5, 0.25]]);
+});
+
 test('undo never goes back past a review', async () => {
   await call('write_code', { fileId: 'undoA', name: 'undoA', text: 'a = 1' });
   // A person's review moves the save on.

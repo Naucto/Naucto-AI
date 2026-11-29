@@ -115,7 +115,9 @@ sequenceDiagram
 | ⏳ Undecided | Stays in the draft for next time |
 | ⚠️ Conflict | You changed the same part: *Accept all* leaves it to you |
 
-![The editor's Diff in the ART tab: new sprites are framed on the sheet and listed beside it](docs/pictures/diff-art.png)
+![The editor's Diff in the ART tab: new sprites are framed on the sheet, one shown before and after, and its flags beside it](docs/pictures/diff-art.png)
+
+![The editor's Diff in the MAP tab: the tiles of the new level, an area at a time](docs/pictures/diff-map.png)
 
 ### When you both worked
 

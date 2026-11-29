@@ -20,6 +20,8 @@ export function describe(item: ChangeItem, before: EditableGame, after: Editable
     case 'map-area': return { ...base, mapId: item.mapId, bounds: item.bounds, tiles: item.cells.length / 4 };
     case 'net': return { ...base, path: item.path, before: item.before, after: item.after };
     case 'sound': return { ...base, part: item.part, id: item.id, name: item.name };
+    case 'sound-field': return { ...base, part: item.part, id: item.id, name: item.name, setting: item.field, before: item.before ?? null, after: item.after ?? null };
+    case 'sound-note': case 'sound-block': return { ...base, part: item.part, id: item.id, name: item.name, before: item.before, after: item.after };
     case 'action': return { ...base, action: (item.after ?? item.before)?.name, before: action(item.before), after: action(item.after) };
   }
 }
