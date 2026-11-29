@@ -207,3 +207,29 @@ test('the reference comes with the engine, searched by words', async () => {
   const index = await call('read_engine_doc');
   await call('read_engine_doc', { name: ((index.pages as Answer[])[2]!).slug as string });
 });
+
+test('undo never goes back past a review', async () => {
+  await call('write_code', { fileId: 'undoA', name: 'undoA', text: 'a = 1' });
+  // A person's review moves the save on.
+  held.base = held.draft; held.revision++;
+  await call('write_code', { fileId: 'undoB', name: 'undoB', text: 'b = 1' });
+  assert.equal((await call('undo_last_write')).undoable, 0);
+  assert.equal(draft(game => game.files.some(file => file.id === 'undoA')), true);
+  await refused('undo_last_write', {}, /Nothing to undo/);
+});
+
+test('two states of different revisions are never compared', async () => {
+  // The save moves on after each of the first two answers: whichever state comes first is of an older one.
+  let moves = 2;
+  const moving = (key: 'base' | 'draft') => {
+    let value = held[key];
+    Object.defineProperty(held, key, { configurable: true, enumerable: true, set(next: string) { value = next; },
+      get() { if (moves > 0) { moves--; held.revision++; } return value; } });
+    return () => Object.defineProperty(held, key, { configurable: true, enumerable: true, writable: true, value });
+  };
+  const restore = [moving('base'), moving('draft')];
+  try {
+    assert.equal((await call('list_changes')).revision, held.revision);
+    assert.equal(moves, 0);
+  } finally { for (const each of restore) each(); }
+});

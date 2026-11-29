@@ -93,9 +93,9 @@ client's registered callback with its `state`: a one-time authorization code it
 exchanges with its PKCE verifier, or `error=access_denied`.
 Use **Settings → Assistants** to revoke the connection.
 
-Client registrations and refresh-token bindings are held in memory for this
-preview. After a server restart, remove and re-add the MCP server in the client
-if it keeps its old registration. The device-code command above still works.
+A client registration is its own identifier and refresh tokens are the Backend's,
+so a restart of this server disconnects no one; only a sign-in in progress has to
+be started again.
 
 ## Tools
 

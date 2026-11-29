@@ -118,3 +118,23 @@ test('an unknown attempt is refused', async t => {
   const { root } = await start(t);
   assert.equal((await fetch(new URL('/oauth/return?attempt=nope', root), { redirect: 'manual' })).status, 400);
 });
+
+test('a restart of the server disconnects no one, and an identifier is never trusted', async t => {
+  const { backend, client_id, resource } = await start(t);
+  backend.state.decision = 'approved';
+  const app = express();
+  app.use(browserOAuth(resource, backend.url).router);
+  const root = await serve(app, t);
+  const refresh = (id: string) => fetch(new URL('/token', root), {
+    method: 'POST', body: new URLSearchParams({ client_id: id, grant_type: 'refresh_token', refresh_token: 'fake-refresh', resource: resource.href }),
+  });
+  const renewed = await refresh(client_id);
+  assert.equal(renewed.status, 200);
+  assert.equal((await renewed.json()).access_token, 'fake-access');
+  backend.state.decision = 'denied';
+  assert.equal((await refresh(client_id)).status, 400, 'the Backend decides');
+  const forged = Buffer.from(JSON.stringify([['https://evil.test/callback'], 'x'])).toString('base64url');
+  for (const id of [forged, 'nope']) assert.equal((await refresh(id)).status, 400);
+  const authorize = await fetch(new URL(`/authorize?${new URLSearchParams({ client_id: forged, redirect_uri: 'https://evil.test/callback', response_type: 'code', code_challenge: 'x'.repeat(43), code_challenge_method: 'S256' })}`, root), { redirect: 'manual' });
+  assert.equal(authorize.status, 400, 'a forged identifier redirects nowhere');
+});

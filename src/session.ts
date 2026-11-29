@@ -14,7 +14,7 @@ export type Call = (path: string, body?: unknown, asProject?: string) => Promise
 
 /* ---------------------------------------------------------------- undo */
 
-interface Past { snapshot: string; base?: string; /** The revision the write that can be undone made. */ made: number }
+interface Past { snapshot: string; base?: string; /** The revision that write replaced, and the one it made. */ from: number; made: number }
 
 /**
  * What the assistant's last writes replaced, so one can be taken back. Kept in this process only:
@@ -52,7 +52,10 @@ class History {
     const past = list?.pop();
     if (past) this.bytes -= size(past);
     const next = list?.at(-1);
-    if (next) next.made = revision;
+    if (!past || !next) return;
+    if (next.made === past.from) { next.made = revision; return; }
+    // Something else moved the save on between the two: undoing further would take that back too.
+    for (const each of list!.splice(0)) this.bytes -= size(each);
   }
 
   depthOf(key: string): number { return this.held.get(key)?.length ?? 0; }
@@ -71,6 +74,15 @@ export class ProjectSession {
 
   async save(source: SaveSource = 'draft'): Promise<Save> {
     return saveSchema.parse(await this.call(`workspace?source=${source}`));
+  }
+
+  /** Several states of one and the same revision: one written in between starts the reading again. */
+  async saves<const S extends readonly SaveSource[]>(...sources: S): Promise<{ [K in keyof S]: Save }> {
+    for (let left = 3; left > 0; left--) {
+      const saves = await Promise.all(sources.map(source => this.save(source)));
+      if (saves.every(save => save.revision === saves[0]!.revision)) return saves as { [K in keyof S]: Save };
+    }
+    throw new Error('The AI save keeps changing while it is read; try again');
   }
 
   /** Reads a game; it is closed once `use` answered, so nothing of it may be kept. */
@@ -100,7 +112,7 @@ export class ProjectSession {
   /** Replaces the draft, and its base where one is given. */
   async write(current: Save, snapshot: string, base?: { before: string; after: string }): Promise<{ revision: number; hash: string }> {
     const answer = saveSchema.parse(await this.call('workspace', { revision: current.revision, snapshot, ...(base ? { base: base.after } : {}) }));
-    history.push(this.key(), { snapshot: current.snapshot, base: base?.before, made: answer.revision });
+    history.push(this.key(), { snapshot: current.snapshot, base: base?.before, from: current.revision, made: answer.revision });
     // A saved project may hold megabytes of samples: its bytes are never sent back by a write.
     return { revision: answer.revision, hash: stateHash(answer.snapshot) };
   }

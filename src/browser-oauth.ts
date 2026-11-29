@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import express from 'express';
 import { InvalidClientMetadataError, InvalidGrantError, InvalidRequestError, ServerError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { getOAuthProtectedResourceMetadataUrl, mcpAuthRouter } from '@modelcontextprotocol/sdk/server/auth/router.js';
@@ -7,10 +7,8 @@ import { OAuthTokensSchema, type OAuthClientInformationFull, type OAuthTokens } 
 
 const DEVICE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
 const LOGIN_WINDOW = 10 * 60_000;
-const CLIENT_LIMIT = 500;
 const ATTEMPT_LIMIT = 100;
-const REFRESH_LIMIT = 2000;
-const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+const CLIENT_ID_MAX = 4096;
 
 type Pending = {
   clientId: string;
@@ -34,6 +32,24 @@ function publicLoopbackRedirect(value: string): boolean {
     || url.hostname === 'localhost') && !url.username && !url.password && !url.hash;
 }
 
+/**
+ * A registration is its own identifier, so a restart forgets none of them. Nothing is trusted for
+ * being in it: registering is open to anyone, and what it says is checked again when it is read.
+ */
+function clientId(redirectUris: string[], name?: string): string {
+  return Buffer.from(JSON.stringify([redirectUris, name?.slice(0, 70) ?? null])).toString('base64url');
+}
+function readClient(id: string): OAuthClientInformationFull | undefined {
+  if (id.length > CLIENT_ID_MAX) return undefined;
+  try {
+    const [uris, name] = JSON.parse(Buffer.from(id, 'base64url').toString()) as [unknown, unknown];
+    if (!Array.isArray(uris) || !uris.length || uris.length > 4
+      || !uris.every(uri => typeof uri === 'string' && publicLoopbackRedirect(uri))) return undefined;
+    return { client_id: id, redirect_uris: uris as string[], token_endpoint_auth_method: 'none',
+      ...(typeof name === 'string' ? { client_name: name.slice(0, 70) } : {}) };
+  } catch { return undefined; }
+}
+
 /** Naucto's consent page: HTTPS, or HTTP on this machine for a local Frontend. */
 function safeConsent(url: URL): boolean {
   const loopback = url.hostname === '127.0.0.1' || url.hostname === '[::1]' || url.hostname === 'localhost';
@@ -46,10 +62,8 @@ export function browserOAuth(resource: URL, backend: URL) {
     || resource.password || resource.search || resource.hash) {
     throw new Error('NAUCTO_MCP_PUBLIC_URL must be the HTTPS URL of /mcp');
   }
-  const clients = new Map<string, OAuthClientInformationFull>();
   const pending = new Map<string, Pending>();
   const codes = new Map<string, Code>();
-  const refreshOwners = new Map<string, string>();
   const router = express.Router();
 
   async function backendPost(path: string, body: object) {
@@ -74,29 +88,16 @@ export function browserOAuth(resource: URL, backend: URL) {
     return record;
   }
 
-  function registerRefresh(client: OAuthClientInformationFull, tokens: OAuthTokens): void {
-    if (tokens.refresh_token) {
-      if (refreshOwners.size >= REFRESH_LIMIT) {
-        const oldest = refreshOwners.keys().next().value;
-        if (oldest) refreshOwners.delete(oldest);
-      }
-      refreshOwners.set(digest(tokens.refresh_token), client.client_id);
-    }
-  }
-
   const provider: OAuthServerProvider = {
     clientsStore: {
-      getClient: id => clients.get(id),
+      getClient: readClient,
       registerClient(input) {
         if (input.token_endpoint_auth_method !== 'none' || !input.redirect_uris.length
           || input.redirect_uris.length > 4 || input.redirect_uris.some(uri => !publicLoopbackRedirect(uri))) {
           throw new InvalidClientMetadataError('Use a public client with HTTP loopback redirect URIs');
         }
-        if (clients.size >= CLIENT_LIMIT) {
-          throw new ServerError('Preview client registration limit reached');
-        }
-        const client = { ...input, client_id: randomUUID(), client_id_issued_at: Math.floor(Date.now() / 1000) };
-        clients.set(client.client_id, client);
+        const client = { ...input, client_id: clientId(input.redirect_uris, input.client_name), client_id_issued_at: Math.floor(Date.now() / 1000) };
+        if (client.client_id.length > CLIENT_ID_MAX) throw new InvalidClientMetadataError('Redirect URIs are too long');
         return client;
       },
     },
@@ -144,26 +145,20 @@ export function browserOAuth(resource: URL, backend: URL) {
       const record = getCode(client, value);
       if (redirectUri !== record.params.redirectUri) throw new InvalidGrantError('Redirect URI differs');
       codes.delete(value);
-      registerRefresh(client, record.tokens);
       return record.tokens;
     },
-    async exchangeRefreshToken(client, refreshToken, scopes, requestedResource) {
+    // The Backend issued the token and replaces it at each use: it alone says whether it is good.
+    async exchangeRefreshToken(_client, refreshToken, scopes, requestedResource) {
       validateResource(requestedResource);
       if (scopes?.length) throw new InvalidRequestError('Custom scopes are not supported');
-      const key = digest(refreshToken);
-      if (refreshOwners.get(key) !== client.client_id) throw new InvalidGrantError('Unknown refresh token');
-      refreshOwners.delete(key);
       let result;
       try {
         result = await backendPost('/ai/oauth/token', { grant_type: 'refresh_token', refresh_token: refreshToken });
       } catch {
-        refreshOwners.set(key, client.client_id);
         throw new ServerError('Naucto token endpoint unavailable');
       }
       if (!result.ok) throw new InvalidGrantError('Naucto refused the refresh token');
-      const tokens = OAuthTokensSchema.parse(result.body);
-      registerRefresh(client, tokens);
-      return tokens;
+      return OAuthTokensSchema.parse(result.body);
     },
     async verifyAccessToken() {
       // The existing MCP handler verifies every bearer token with the Naucto Backend.

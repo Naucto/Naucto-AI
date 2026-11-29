@@ -48,7 +48,7 @@ export const projectTools: Register = (server, session) => {
     inputSchema: { against: z.enum(['base', 'latest']).default('base'), editor: z.enum(DIFF_EDITORS as unknown as [string, ...string[]]).optional(), offset: z.number().int().min(0).default(0) },
     annotations: READ,
   }, async ({ against, editor, offset }) => {
-    const [from, draft] = await Promise.all([session.save(against), session.save('draft')]);
+    const [from, draft] = await session.saves(against, 'draft');
     return text(withGames([from.snapshot, draft.snapshot], (before, after) => ({
       revision: draft.revision, against,
       ...listing(computeChanges(before!, after!).filter(item => !editor || item.editor === editor), before!, after!, offset),
@@ -58,7 +58,7 @@ export const projectTools: Register = (server, session) => {
   server.registerTool('compare_saves', {
     description: `What you and the user each changed since your draft started, and the conflicts a merge would ask about. Writes nothing. ${UNTRUSTED}`, annotations: READ,
   }, async () => {
-    const [base, draft, latest] = await Promise.all([session.save('base'), session.save('draft'), session.save('latest')]);
+    const [base, draft, latest] = await session.saves('base', 'draft', 'latest');
     const sides = withGames([base.snapshot, draft.snapshot, latest.snapshot], (b, d, l) => ({
       yours: listing(computeChanges(b!, d!), b!, d!), theirs: listing(computeChanges(b!, l!), b!, l!),
     }));
@@ -77,7 +77,7 @@ export const projectTools: Register = (server, session) => {
     description: 'Bring the latest user save into the AI draft with a three-way merge, part by part as the Diff lists them (code line by line, maps tile by tile). Unresolved conflicts return without writing: answer each one\'s key with draft or latest. The user project is never changed.',
     inputSchema: { revision: z.number().int().positive(), latestHash: z.string().regex(/^[a-f0-9]{64}$/), resolutions: z.record(z.enum(['draft', 'latest'])).default({}) },
   }, async ({ revision, latestHash, resolutions }) => {
-    const [base, draft, latest] = await Promise.all([session.save('base'), session.save('draft'), session.save('latest')]);
+    const [base, draft, latest] = await session.saves('base', 'draft', 'latest');
     if (draft.revision !== revision) throw new Error('AI save changed; read it again');
     if (stateHash(latest.snapshot) !== latestHash) throw new Error('User save changed; compare again before merging');
     const merged = mergeThreeWay({ base: base.snapshot, draft: draft.snapshot, latest: latest.snapshot }, resolutions);
@@ -91,7 +91,7 @@ export const projectTools: Register = (server, session) => {
     description: 'Throw your draft away and start again from the user\'s latest save. Everything not reviewed yet is dropped; undo_last_write takes it back while this service still holds it. Only when asked to, or when a merge is impossible.',
     inputSchema: { discard: z.literal(true) }, annotations: { destructiveHint: true },
   }, async () => {
-    const [base, draft, latest] = await Promise.all([session.save('base'), session.save('draft'), session.save('latest')]);
+    const [base, draft, latest] = await session.saves('base', 'draft', 'latest');
     return text(await session.write(draft, latest.snapshot, { before: base.snapshot, after: latest.snapshot }));
   });
 
