@@ -50,3 +50,13 @@ end`;
   assert.deepEqual(run.events.map(({ frame, player, what }) => [frame, player, what]), [[2, 1, 'hosts'], [4, 2, 'joins'], [25, 2, 'leaves']]);
   assert.deepEqual(run.differences, []);
 });
+
+test('gfx.sheet is the engine\'s, and its reference is here to be read', async () => {
+  const { DOCS } = await import('@naucto/engine/docs');
+  assert.ok(DOCS.entries.some(entry => entry.name === 'gfx.sheet' || entry.name === 'sheet'));
+  const { console: lines, error } = await runGame(state(game => {
+    game.addSheet('foe', 64, 64);
+    game.setFileText(game.files[0]!.id, 'print(gfx.sheet("foe"))');
+  }), { frames: 1, held: [], draws: 0 });
+  assert.deepEqual([error, lines[0]?.text], [null, '256']);
+});

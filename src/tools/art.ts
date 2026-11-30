@@ -125,7 +125,7 @@ export const artTools: Register = (server, session) => {
   })));
 
   server.registerTool('create_sheet', {
-    description: `Add a sprite sheet after the ones there are, its sprites numbered after theirs. Sides are multiples of ${SIZE_STEP}, up to ${MAX_SHEET_SIZE}.`,
+    description: `Add a sprite sheet after the ones there are, its sprites numbered after theirs. In code, count from gfx.sheet("its name") rather than a number, which moves when a sheet before it does; keep its name unique. Sides are multiples of ${SIZE_STEP}, up to ${MAX_SHEET_SIZE}.`,
     inputSchema: { name: sheetName, width: side.default(128), height: side.default(128) },
   }, async ({ name, width, height }) => {
     const sheetId = randomUUID();
