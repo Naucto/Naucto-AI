@@ -84,6 +84,10 @@ test('code is searched, edited in place, checked and run', async () => {
   assert.deepEqual((run.console as Answer[]).map(line => line.text), ['4', '6']);
   assert.deepEqual(run.drawn, [{ op: 'clear', args: [2] }]);
   await refused('run_game', { frames: 2, hold: [{ action: 'fly', from: 1, to: 1 }] }, /No control named fly/);
+  const many = await call('run_multiplayer', { frames: 5, players: [{ hold: [{ action: 'right', from: 2, to: 2 }] }, { start: 3 }] });
+  assert.deepEqual((many.players as Answer[]).map(player => [player.frames, (player.console as Answer[]).map(line => line.text)]), [[5, ['4']], [3, []]]);
+  await refused('run_multiplayer', { players: [{ hold: [{ action: 'fly', from: 1, to: 1 }] }, {}] }, /No control named fly/);
+  await refused('run_multiplayer', { players: [{ start: 5, leave: 5 }, {}] }, /leaves after/);
   assert.match(String(((await call('run_game', { frames: 2, source: 'latest' })).console as Answer[]).length), /0/);
 });
 
@@ -100,6 +104,8 @@ test('sheets, flags, the palette and maps are edited by the engine\'s rules', as
   assert.deepEqual(draft(game => { const sheet = game.sheets.at(-1)!; return [sheet.name, sheet.height, sheet.getFlag(made.firstSprite as number)]; }), ['heroes', 128, 0b1001]);
   await refused('write_flags', { changes: [{ sprite: 60000, bits: [] }] }, /No sprite/);
   const map = await call('create_map', { name: 'cave', width: 2, height: 2, sprites: [1, 0, 0, 2] });
+  await call('write_flags', { changes: [{ sprite: 2, bits: [1] }] });
+  assert.deepEqual([(await call('render_map', { mapId: map.mapId, flag: 1 })).flagged, (await call('render_map', { mapId: map.mapId, flag: 2 })).flagged], [1, 0]);
   await call('update_map', { mapId: map.mapId, name: 'deep cave', width: 4 });
   assert.deepEqual(draft(game => { const held = game.maps.at(-1)!; return [held.name, held.width, held.getTile(0, 0), held.getTile(1, 1)]; }), ['deep cave', 4, 1, 2]);
   await refused('create_map', { name: 'x', width: 2, height: 2, sprites: [1] }, /4 cells/);

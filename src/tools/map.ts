@@ -25,13 +25,23 @@ export const mapTools: Register = (server, session) => {
   }));
 
   server.registerTool('render_map', {
-    description: 'Picture of a map or a region of it, drawn with the sheets its sprite numbers point at; empty cells as a checkerboard, rulers in tile coordinates.',
-    inputSchema: { mapId: z.string(), x: at.default(0), y: at.default(0), width: z.number().int().min(1).max(128).optional(), height: z.number().int().min(1).max(64).optional(), scale: z.number().int().min(1).max(8).default(2) },
+    description: 'Picture of a map or a region of it, drawn with the sheets its sprite numbers point at; empty cells as a checkerboard, rulers in tile coordinates. `flag` (0 to 7) colours over the cells whose sprite carries that flag and counts them: check what is solid, deadly or climbable before playing it.',
+    inputSchema: { mapId: z.string(), x: at.default(0), y: at.default(0), width: z.number().int().min(1).max(128).optional(), height: z.number().int().min(1).max(64).optional(), scale: z.number().int().min(1).max(8).default(2), flag: z.number().int().min(0).max(7).optional() },
     annotations: READ,
-  }, async ({ mapId, x, y, width, height, scale }) => session.read('draft', game => {
+  }, async ({ mapId, x, y, width, height, scale, flag }) => session.read('draft', game => {
     const map = mapOf(game, mapId);
     const w = Math.min(width ?? map.width - x, map.width - x), h = Math.min(height ?? map.height - y, map.height - y);
-    return withPicture(gridPicture(mapGrid(game, map, x, y, w, h), game.palette, { scale, cell: SPRITE_SIZE, unit: SPRITE_SIZE, origin: [x * SPRITE_SIZE, y * SPRITE_SIZE], label: `${map.name} tiles (${x},${y}) ${w}x${h}` }), { mapId, x, y, width: w, height: h });
+    const flagged: [number, number][] = [];
+    if (flag !== undefined) for (let row = 0; row < h; row++) for (let col = 0; col < w; col++) {
+      // An empty cell is sprite 0, whose flags are no tile's.
+      const sprite = map.getTile(x + col, y + row);
+      if (sprite && game.flagBitOf(sprite, flag)) flagged.push([col, row]);
+    }
+    const marks = flag === undefined ? undefined : { cells: flagged, legend: `flag ${flag}: ${flagged.length} of ${w * h} cells` };
+    return withPicture(
+      gridPicture(mapGrid(game, map, x, y, w, h), game.palette, { scale, cell: SPRITE_SIZE, unit: SPRITE_SIZE, origin: [x * SPRITE_SIZE, y * SPRITE_SIZE], label: `${map.name} tiles (${x},${y}) ${w}x${h}`, marks }),
+      { mapId, x, y, width: w, height: h, ...(flag === undefined ? {} : { flag, flagged: flagged.length }) },
+    );
   }));
 
   server.registerTool('write_tiles', {

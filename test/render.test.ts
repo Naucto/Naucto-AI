@@ -50,3 +50,14 @@ test('sound pictures stay a readable size whatever the length', () => {
     assert.ok(decodePng(canvas.png()).width === canvas.width);
   }
 });
+
+test('marked cells are coloured over, and the legend says what they are', () => {
+  const grid = { width: 16, height: 8, pixels: new Array<number>(128).fill(1) };
+  const plain = gridPicture(grid, palette, { scale: 2, cell: 8 });
+  const marked = gridPicture(grid, palette, { scale: 2, cell: 8, marks: { cells: [[1, 0]], legend: 'flag 2: 1 of 2 cells' } });
+  assert.ok(marked.height > plain.height && marked.width >= plain.width);
+  const image = decodePng(marked.png());
+  let over = 0;
+  for (let i = 0; i < image.data.length; i += 4) if (image.data[i] === 255 && image.data[i + 1] === 0 && image.data[i + 2] === 110) over += 1;
+  assert.equal(over, 14 * 14, 'the inside of the one cell, its red under the mark');
+});

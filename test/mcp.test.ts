@@ -118,7 +118,7 @@ test('HTTP MCP: authenticated, paginated reads, no self-approval, no image gener
     assert.equal((await fetch(url, { method: 'POST', headers: { origin: 'https://evil.invalid', authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: '{}' })).status, 403);
     await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
     const { tools } = await client.listTools();
-    for (const name of ['read_project', 'read_code', 'save_project', 'read_save', 'compare_saves', 'merge_latest_save', 'write_code', 'read_net_permissions', 'write_net_permissions', 'search_code', 'edit_code', 'check_code', 'run_game', 'list_changes', 'undo_last_write', 'reset_draft', 'read_controls', 'write_controls', 'read_flags', 'write_flags', 'write_palette', 'create_sheet', 'update_sheet', 'remove_sheet', 'create_map', 'update_map', 'remove_map', 'read_sound_slot', 'remove_sound', 'search_engine_docs', 'read_engine_doc', 'design_sfx', 'convert_midi', 'render_sheet', 'render_map', 'read_sprite', 'draw_sprite', 'transform_sprite', 'compare_sprites', 'render_sound', 'bake_sample', 'transcribe_audio']) {
+    for (const name of ['read_project', 'read_code', 'save_project', 'read_save', 'compare_saves', 'merge_latest_save', 'write_code', 'read_net_permissions', 'write_net_permissions', 'search_code', 'edit_code', 'check_code', 'run_game', 'run_multiplayer', 'list_changes', 'undo_last_write', 'reset_draft', 'read_controls', 'write_controls', 'read_flags', 'write_flags', 'write_palette', 'create_sheet', 'update_sheet', 'remove_sheet', 'create_map', 'update_map', 'remove_map', 'read_sound_slot', 'remove_sound', 'search_engine_docs', 'read_engine_doc', 'design_sfx', 'convert_midi', 'render_sheet', 'render_map', 'read_sprite', 'draw_sprite', 'transform_sprite', 'compare_sprites', 'render_sound', 'bake_sample', 'transcribe_audio']) {
       assert.ok(tools.some(tool => tool.name === name), name);
     }
     assert.ok(!tools.some(tool => /approve|apply|publish/.test(tool.name)));
@@ -143,6 +143,7 @@ test('HTTP MCP: authenticated, paginated reads, no self-approval, no image gener
     };
     assert.equal((await blocks('render_sheet', { sheetId: '0', width: 32, height: 16 })).spritesPerRow, 16);
     await blocks('render_map', { mapId: '0' });
+    assert.equal((await blocks('render_map', { mapId: '0', flag: 0 })).flagged, 0);
     assert.deepEqual((await blocks('read_sprite', { sheetId: '0', x: 0, y: 0, width: 2, height: 1 })).rows, ['..']);
     const drawn = await blocks('draw_sprite', { sheetId: '0', x: 4, y: 4, rows: ['8_', '_8'] }) as { operation: { changes: unknown[] } };
     assert.deepEqual(drawn.operation.changes, [{ x: 4, y: 4, before: 0, after: 8 }, { x: 5, y: 5, before: 0, after: 8 }]);

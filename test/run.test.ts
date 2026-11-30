@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { runGame } from '../src/runner.js';
+import { runGame, runPlayers } from '../src/runner.js';
 import { state } from './project.js';
 
 const run = (source: string, options: { frames?: number; seconds?: number } = {}) =>
@@ -31,4 +31,22 @@ test('a game that takes too much memory is stopped, and the service is not', asy
   try { outcome = (await run(hungry, { frames: 600 })).error?.message ?? 'ran'; } catch (error) { outcome = (error as Error).message; }
   assert.match(outcome, /memory|too long|run/i);
   assert.equal((await run('print(1)')).error, null);
+});
+
+test('several players meet in one process, and what each has of the session comes back', async () => {
+  const source = `local on = false
+function start() on = true end
+function _update()
+  if not on and input.held("left") then net.host({ max_players = 2 }, start) end
+  if not on and input.held("right") then net.join(start) end
+  if on and input.held("up") then net.state["p" .. net.id()] = string.rep("x", 400) end
+end`;
+  const at = (action: string, frame: number) => ({ action, from: frame, to: frame });
+  const run = await runPlayers(state(game => game.setFileText(game.files[0]!.id, source)), {
+    frames: 30, players: [{ held: [at('left', 2), at('up', 10)] }, { held: [at('right', 4), at('up', 12)], leave: 25 }],
+  });
+  assert.deepEqual(run.players.map(player => [player.error, player.role, player.id, Object.keys(player.state ?? {}).sort()]), [[null, 'host', 1, ['p1', 'p2']], [null, 'slave', 2, ['p1', 'p2']]]);
+  assert.equal(String(run.players[0]!.state!.p1).length, 301);
+  assert.deepEqual(run.events.map(({ frame, player, what }) => [frame, player, what]), [[2, 1, 'hosts'], [4, 2, 'joins'], [25, 2, 'leaves']]);
+  assert.deepEqual(run.differences, []);
 });

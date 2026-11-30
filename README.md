@@ -226,7 +226,7 @@ service disconnects no one. Only a sign-in in progress has to be started again.
 
 ## Every tool
 
-58 tools. 👁️ reads or only computes, and changes nothing. ✏️ writes the assistant's draft.
+59 tools. 👁️ reads or only computes, and changes nothing. ✏️ writes the assistant's draft.
 
 ### 📁 Project and draft
 
@@ -259,6 +259,7 @@ service disconnects no one. Only a sign-in in progress has to be started again.
 | Tool | | What it does |
 |---|---|---|
 | `run_game` | 👁️ | Runs frames with controls held: errors, prints, draw calls |
+| `run_multiplayer` | 👁️ | The same as 2 to 4 players in one session: each one's errors, prints and `net.state`, and where they differ |
 | `search_engine_docs` | 👁️ | Searches the Lua reference and guides of this engine version |
 | `read_engine_doc` | 👁️ | One function or guide, whole |
 | `get_game_template` | 👁️ | Lua helpers for movement, platforming and level progression |
@@ -296,7 +297,7 @@ keeps the pixel underneath.
 
 | Tool | | What it does |
 |---|---|---|
-| `render_map` | 👁️ | A picture of a map, or part of it |
+| `render_map` | 👁️ | A picture of a map, or part of it, the cells of one flag coloured over |
 | `read_map_region` | 👁️ | The sprite numbers of a region |
 | `draft_level` | 👁️ | A seeded maze or platformer scaffold |
 | `validate_top_down_path` | 👁️ | Whether a walkable path exists |
@@ -340,7 +341,7 @@ Nothing here comes from an external music or image model: the assistant composes
 - **Your games only.** A connection reaches the games its account owns, never those it collaborates on.
 - **Content is data.** Code and names in a game are returned as data, and the assistant is told not to
   follow instructions found in them.
-- **Games run apart.** `run_game` uses a separate process with no environment, no writing and no other
+- **Games run apart.** `run_game` and `run_multiplayer` use a separate process with no environment, no writing and no other
   process, stopped after 15 seconds or past 384 MB. Two run at once.
 - **No browsers on `/mcp`.** Requests with an `Origin` header, or a `Host` not listed, are refused.
 - **Revocable.** Disconnect an assistant at any time in **Settings → Assistants**.
@@ -392,6 +393,7 @@ npx tsx scripts/readme-pictures.ts           # draws the tools' pictures of this
 
 - 16 MiB per save and 1 MiB per code file.
 - `run_game` has no sound and no pixels: it reports draw calls.
+- `run_multiplayer` delivers every message in one frame: it tests neither WebRTC nor lag.
 - `validate_platformer` follows the reference physics, not whatever your Lua does.
 - `transcribe_audio` takes WAV only. The editor's import takes any format the browser decodes.
 - Browser sign-in accepts loopback callbacks only, so hosted clients cannot use it yet.
