@@ -1,16 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decodePng, quantize } from '../src/png.js';
-import { stubPng } from '../scripts/stub-endpoint.js';
+import { decodePng } from './png.js';
+import { stubPng } from './png-fixture.js';
 
-test('decodes an RGBA PNG and quantizes it onto the game palette', () => {
+test('decodes an RGBA PNG', () => {
   const image = decodePng(stubPng(32));
   assert.equal(image.width, 32);
   assert.deepEqual([...image.data.subarray(0, 4)], [255, 255, 255, 255]);
-  const palette = ['#000000', '#ffffff', '#ff0000', ...new Array(13).fill('#0000ff')];
-  const pixels = quantize(image, 8, 8, palette);
-  assert.equal(pixels.filter(p => p === 2).length, 16, 'the centre 4×4 is red');
-  assert.equal(pixels.filter(p => p === 0).length, 48, 'the background is transparent, not white');
+  assert.deepEqual([...image.data.subarray((16 * 32 + 16) * 4, (16 * 32 + 16) * 4 + 4)], [250, 20, 20, 255]);
 });
 
 test('refuses what is not a supported PNG', () => {

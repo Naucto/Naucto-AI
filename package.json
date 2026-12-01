@@ -8,13 +8,14 @@
   },
   "scripts": {
     "start": "tsx src/server.ts",
-    "stub": "tsx scripts/stub-endpoint.ts",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test --test-concurrency=1 test/*.test.ts",
-    "sync:shared": "node scripts/sync-shared.mjs"
+    "login": "tsx src/cli.ts login",
+    "logout": "tsx src/cli.ts logout"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",
+    "@naucto/engine": "file:vendor/naucto-engine-0.1.0-node.df2b168b5305.tgz",
     "express": "^5.2.1",
     "zod": "^3.25.76"
   },
@@ -22,7 +23,6 @@
     "@types/express": "^5.0.6",
     "@types/node": "^22.0.0",
     "tsx": "^4.21.0",
-    "typescript": "^5.9.3",
-    "yjs": "^13.6.33"
+    "typescript": "^5.9.3"
   }
 }

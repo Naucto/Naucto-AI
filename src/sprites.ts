@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { type Context, type GameMap, lockedCells, type Sheet, sheetRegion } from './native.js';
+import { type EditableGame, type GameMap, type Sheet, SPRITE_SIZE, type Transform as Turn, transformBlock } from '@naucto/engine/headless';
 import type { Grid } from './render.js';
 
 /*
@@ -28,39 +28,24 @@ export function gridOfRows(rows: string[]): Grid {
 }
 
 export function sheetGrid(sheet: Sheet, x: number, y: number, width: number, height: number): Grid {
-  return { width, height, pixels: sheetRegion(sheet, x, y, width, height) };
-}
-
-export function findSheet(context: Context, sheetId: string): Sheet {
-  const sheet = context.sheets.find(s => s.id === sheetId);
-  if (!sheet) throw new Error('No such sheet');
-  return sheet;
-}
-
-/** The sheet and pixel position a sprite number stands for, as `spr(n)` would draw it. */
-export function spriteCell(context: Context, sprite: number): { sheet: Sheet; x: number; y: number } | null {
-  for (const sheet of context.sheets) {
-    const columns = sheet.width / 8, count = columns * (sheet.height / 8);
-    if (sprite >= sheet.base && sprite < sheet.base + count) {
-      const local = sprite - sheet.base;
-      return { sheet, x: (local % columns) * 8, y: Math.floor(local / columns) * 8 };
-    }
-  }
-  return null;
+  if (x + width > sheet.width || y + height > sheet.height) throw new Error('Region outside the sheet');
+  return { width, height, pixels: Array.from({ length: width * height }, (_, i) => sheet.getPixel(x + (i % width), y + Math.floor(i / width))) };
 }
 
 /** A map region as pixels: every tile drawn from the sheet its sprite number belongs to. */
-export function mapGrid(context: Context, map: GameMap, x: number, y: number, width: number, height: number): Grid {
-  if (x < 0 || y < 0 || x + width > map.width || y + height > map.height) throw new Error('Region outside the map');
-  const pixels = new Array<number>(width * 8 * height * 8).fill(0);
+export function mapGrid(game: EditableGame, map: GameMap, x: number, y: number, width: number, height: number): Grid {
+  if (x + width > map.width || y + height > map.height) throw new Error('Region outside the map');
+  const pixels = new Array<number>(width * SPRITE_SIZE * height * SPRITE_SIZE).fill(0);
   for (let ty = 0; ty < height; ty++) for (let tx = 0; tx < width; tx++) {
-    const sprite = map.tiles[(y + ty) * map.width + x + tx] ?? 0;
-    const cell = sprite ? spriteCell(context, sprite) : null;
-    if (!cell) continue;
-    const tile = sheetRegion(cell.sheet, cell.x, cell.y, 8, 8);
-    tile.forEach((p, i) => { pixels[(ty * 8 + Math.floor(i / 8)) * width * 8 + tx * 8 + (i % 8)] = p; });
+    const sprite = map.getTile(x + tx, y + ty);
+    const sheet = sprite ? game.sheetOf(sprite) : undefined;
+    if (!sheet) continue;
+    const origin = sheet.originOf(sprite);
+    for (let py = 0; py < SPRITE_SIZE; py++) for (let px = 0; px < SPRITE_SIZE; px++) {
+      pixels[(ty * SPRITE_SIZE + py) * width * SPRITE_SIZE + tx * SPRITE_SIZE + px] = sheet.getPixel(origin.x + px, origin.y + py);
+    }
   }
-  return { width: width * 8, height: height * 8, pixels };
+  return { width: width * SPRITE_SIZE, height: height * SPRITE_SIZE, pixels };
 }
 
 /** `rows` painted over `base` at (x, y); `_` keeps the pixel under it. */
@@ -82,6 +67,12 @@ export const transformSchema = z.discriminatedUnion('op', [
 ]);
 export type Transform = z.infer<typeof transformSchema>;
 
+/** Turned as the ART tab turns a selection. */
+function turn(grid: Grid, turns: readonly Turn[]): Grid {
+  const out = turns.reduce((block, op) => transformBlock(block, op), { cells: Uint8Array.from(grid.pixels), w: grid.width, h: grid.height });
+  return { width: out.w, height: out.h, pixels: [...out.cells] };
+}
+
 export function transform(grid: Grid, step: Transform): Grid {
   const { width: w, height: h, pixels } = grid;
   const at = (x: number, y: number): number => pixels[y * w + x] ?? 0;
@@ -89,11 +80,9 @@ export function transform(grid: Grid, step: Transform): Grid {
     ({ width, height, pixels: Array.from({ length: width * height }, (_, i) => f(i % width, Math.floor(i / width))) });
   switch (step.op) {
     case 'flip':
-      return build(w, h, (x, y) => (step.axis === 'horizontal' ? at(w - 1 - x, y) : at(x, h - 1 - y)));
+      return turn(grid, step.axis === 'horizontal' ? ['flipH'] : ['flipV']);
     case 'rotate':
-      // Clockwise quarter turns.
-      if (step.quarterTurns === 2) return build(w, h, (x, y) => at(w - 1 - x, h - 1 - y));
-      return step.quarterTurns === 1 ? build(h, w, (x, y) => at(y, h - 1 - x)) : build(h, w, (x, y) => at(w - 1 - y, x));
+      return turn(grid, Array.from({ length: step.quarterTurns }, () => 'rotateCw' as const));
     case 'shift':
       return build(w, h, (x, y) => {
         const sx = x - step.dx, sy = y - step.dy;
@@ -119,21 +108,15 @@ export function transform(grid: Grid, step: Transform): Grid {
   }
 }
 
-/**
- * The `pixels` operation that turns the sheet region at (x, y) into `after`. Locked pixels are left
- * as they are and listed, so the proposal can still be applied.
- */
-export function pixelOperation(context: Context, sheet: Sheet, x: number, y: number, after: Grid) {
+/** The `pixels` operation that turns the sheet region at (x, y) into `after`. */
+export function pixelOperation(sheet: Sheet, x: number, y: number, after: Grid) {
   if (x + after.width > sheet.width || y + after.height > sheet.height) throw new Error('The result does not fit on the sheet there');
-  const locked = lockedCells(context, 'sheet', sheet.id);
   const before = sheetGrid(sheet, x, y, after.width, after.height);
   const changes: { x: number; y: number; before: number; after: number }[] = [];
-  const skipped: [number, number][] = [];
   const result = [...before.pixels];
   after.pixels.forEach((value, i) => {
     const px = x + (i % after.width), py = y + Math.floor(i / after.width);
     if (value === before.pixels[i]) return;
-    if (locked(px, py)) { skipped.push([px, py]); return; }
     changes.push({ x: px, y: py, before: before.pixels[i] ?? 0, after: value });
     result[i] = value;
   });
@@ -141,7 +124,6 @@ export function pixelOperation(context: Context, sheet: Sheet, x: number, y: num
     before,
     after: { ...after, pixels: result },
     operation: changes.length ? { kind: 'pixels' as const, sheetId: sheet.id, changes } : null,
-    skippedLockedPixels: skipped,
   };
 }
 

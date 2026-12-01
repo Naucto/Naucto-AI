@@ -71,36 +71,3 @@ export function decodePng(bytes: Uint8Array): Rgba {
   }
   return { width, height, data: out };
 }
-
-/**
- * Box-downsample to the sprite's size and map onto the game palette: index 0 is transparent (low alpha, or the corner colour when all four corners
- * agree); opaque pixels take indices 1–15 by perceptually weighted distance.
- */
-export function quantize(image: Rgba, width: number, height: number, palette: string[]): number[] {
-  if (palette.length !== 16) throw new Error('Naucto palettes have 16 colours');
-  const colours = palette.slice(1).map(hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)) as [number, number, number]);
-  const cell = (x: number, y: number): [number, number, number, number] => {
-    const x0 = Math.floor((x * image.width) / width), x1 = Math.max(x0 + 1, Math.floor(((x + 1) * image.width) / width));
-    const y0 = Math.floor((y * image.height) / height), y1 = Math.max(y0 + 1, Math.floor(((y + 1) * image.height) / height));
-    const sum = [0, 0, 0, 0];
-    for (let yy = y0; yy < y1; yy++) for (let xx = x0; xx < x1; xx++) {
-      const o = (yy * image.width + xx) * 4;
-      for (let k = 0; k < 4; k++) sum[k]! += image.data[o + k]!;
-    }
-    const n = (x1 - x0) * (y1 - y0);
-    return sum.map(v => v / n) as [number, number, number, number];
-  };
-  const cells = Array.from({ length: width * height }, (_, i) => cell(i % width, Math.floor(i / width)));
-  const corners = [cells[0]!, cells[width - 1]!, cells[(height - 1) * width]!, cells[width * height - 1]!];
-  const close = (a: number[], b: number[]): boolean => Math.max(...[0, 1, 2].map(k => Math.abs(a[k]! - b[k]!))) < 24;
-  const background = corners.every(c => close(c, corners[0]!)) ? corners[0]! : null;
-  return cells.map(([r, g, b, alpha]) => {
-    if (alpha < 128 || (background && close([r, g, b], background))) return 0;
-    let best = 0, bestDistance = Infinity;
-    colours.forEach(([pr, pg, pb], i) => {
-      const d = 0.3 * (r - pr) ** 2 + 0.59 * (g - pg) ** 2 + 0.11 * (b - pb) ** 2;
-      if (d < bestDistance) { bestDistance = d; best = i; }
-    });
-    return best + 1;
-  });
-}

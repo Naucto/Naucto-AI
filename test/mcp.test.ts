@@ -4,7 +4,8 @@ import { createServer, type RequestListener } from 'node:http';
 import { once } from 'node:events';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { decodePng } from '../src/png.js';
+import { decodePng } from './png.js';
+import { state } from './project.js';
 
 /**
  * What the first test's stub and server left behind, so a later test can drive the same module
@@ -22,7 +23,7 @@ const shared: {
   revoke: () => void;
   unlink: () => void;
 } = {
-  singleToken: `naucto_k_${'a'.repeat(64)}`,
+  singleToken: `naucto_at_${'a'.repeat(64)}`,
   multiToken: '',
   victimToken: '',
   scopes: [],
@@ -38,29 +39,33 @@ const shared: {
 /** Closed once, after every test, so the servers outlive the first one. */
 const teardown: (() => Promise<void>)[] = [];
 
-const content = {
-  palette: ['#000000', '#1d2b53', '#7e2553', '#008751', '#ab5236', '#5f574f', '#c2c3c7', '#fff1e8', '#ff004d', '#ffa300', '#ffec27', '#00e436', '#29adff', '#83769c', '#ff77a8', '#ffccaa'], code: [{ id: 'main', name: 'main', text: 'print(1)\nprint(2)' }], samples: [],
-  instruments: {}, patterns: {}, songs: {}, sfx: {}, levels: {}, catalog: {}, locks: {},
-  sheets: [{ id: '0', name: 'sprites', width: 128, height: 128, base: 0, pixels: '0'.repeat(128 * 128) }],
-  maps: [{ id: '0', name: 'map', width: 8, height: 4, tiles: new Array(32).fill(0) }],
-};
+const MOON = '00000000-0000-4000-8000-000000000011';
+const TOWER = '00000000-0000-4000-8000-000000000022';
+const SOLO = '00000000-0000-4000-8000-000000000007';
+const OWNER = '00000000-0000-4000-8000-000000000001';
 
-test('HTTP MCP: authenticated, paginated reads, no self-approval, generation disabled unless configured', async () => {
-  const token = `naucto_k_${'a'.repeat(64)}`;
+/** The project every stub answers with: one file of two lines, on an 8×4 map. */
+const saved = state(game => {
+  game.setFileText(game.files.find(file => file.name === 'main')!.id, 'print(1)\nprint(2)');
+  game.resizeMap(game.maps[0]!.id, 8, 4);
+});
+
+test('HTTP MCP: authenticated, paginated reads, no self-approval, no image generation', async () => {
+  const token = `naucto_at_${'a'.repeat(64)}`;
   const seen: string[] = [];
   // One stub serves both credentials, so the two tests share a single module instance: the host
   // allowlist and the remembered selections are both read when it loads, so a second instance would
   // have to be built from a second port and a second import.
-  const MULTI = `naucto_k_${'b'.repeat(64)}`;
+  const MULTI = `naucto_at_${'b'.repeat(64)}`;
   // A second key reaching the same two projects, so the eviction test has a bystander that has made
   // a choice worth losing.
-  const VICTIM = `naucto_k_${'c'.repeat(64)}`;
+  const VICTIM = `naucto_at_${'c'.repeat(64)}`;
   shared.multiToken = MULTI;
   shared.victimToken = VICTIM;
   const TWO_PROJECT_KEYS = new Set([MULTI, VICTIM]);
   const scopes = shared.scopes;
   const backend = createServer((req, res) => {
-    assert.match(String(req.headers.authorization), /^Bearer naucto_(ai|k)_/);
+    assert.match(String(req.headers.authorization), /^Bearer naucto_(ai|at)_/);
     const bearer = String(req.headers.authorization).slice(7);
     const scope = String(req.headers['x-naucto-project'] ?? '');
     seen.push(`${req.method} ${req.url}`);
@@ -71,27 +76,27 @@ test('HTTP MCP: authenticated, paginated reads, no self-approval, generation dis
       // selection visible here — a stub that ignored the header could not tell the difference.
       if (req.url === '/ai/mcp/projects') {
         const all = [
-          { projectId: 11, userId: 1, name: 'Moon', contextUpdatedAt: new Date(0).toISOString(), contextAgeMs: 5, pendingProposals: 0 },
-          { projectId: 22, userId: 1, name: 'Tower', contextUpdatedAt: null, contextAgeMs: null, pendingProposals: 2 },
+          { projectId: MOON, name: 'Moon', draftUpdatedAt: new Date(0).toISOString() },
+          { projectId: TOWER, name: 'Tower', draftUpdatedAt: null },
         ];
         res.end(JSON.stringify(scope ? all.filter(entry => String(entry.projectId) === scope) : all));
       } else if (req.url === '/ai/mcp/connection') {
         if (!scope) { res.statusCode = 409; res.end(JSON.stringify({ message: 'This key reaches several projects' })); return; }
-        if (scope === '22' && shared.revoked) { res.statusCode = 401; res.end(JSON.stringify({ message: 'This key does not reach that project' })); return; }
-        res.end(JSON.stringify({ projectId: Number(scope), userId: 1, name: scope === '11' ? 'Moon' : 'Tower' }));
-      } else if (req.url === '/ai/mcp/context') {
+        if (scope === TOWER && shared.revoked) { res.statusCode = 401; res.end(JSON.stringify({ message: 'This key does not reach that project' })); return; }
+        res.end(JSON.stringify({ projectId: scope, userId: OWNER, name: scope === MOON ? 'Moon' : 'Tower', expiresAt: null }));
+      } else if (req.url === '/ai/mcp/workspace?source=draft') {
         scopes.push(scope);
-        res.end(JSON.stringify({ hash: 'b'.repeat(64), content }));
+        res.end(JSON.stringify({ source: 'draft', revision: 1, snapshot: saved, updatedAt: null }));
       } else { res.statusCode = 404; res.end('{}'); }
       return;
     }
     assert.equal(bearer, token);
-    if (req.url === '/ai/mcp/connection') res.end(JSON.stringify({ projectId: 7, userId: 1 }));
+    if (req.url === '/ai/mcp/connection') res.end(JSON.stringify({ projectId: SOLO, userId: OWNER, name: 'Solo', expiresAt: null }));
     else if (req.url === '/ai/mcp/projects') {
       // One project, so nothing is asked to choose and no header is ever sent.
-      res.end(JSON.stringify([{ projectId: 7, userId: 1, name: 'Solo', contextUpdatedAt: new Date(0).toISOString(), contextAgeMs: 5, pendingProposals: 0 }]));
+      res.end(JSON.stringify([{ projectId: SOLO, name: 'Solo', draftUpdatedAt: new Date(0).toISOString() }]));
     }
-    else if (req.url === '/ai/mcp/context') res.end(JSON.stringify({ hash: 'a'.repeat(64), content }));
+    else if (req.url === '/ai/mcp/workspace?source=draft') res.end(JSON.stringify({ source: 'draft', revision: 1, snapshot: saved, updatedAt: null }));
     else { res.statusCode = 404; res.end('{}'); }
   }).listen(0, '127.0.0.1');
   await once(backend, 'listening');
@@ -104,7 +109,6 @@ test('HTTP MCP: authenticated, paginated reads, no self-approval, generation dis
   assert.ok(local && typeof local === 'object');
   process.env.NAUCTO_BACKEND_URL = `http://127.0.0.1:${address.port}`;
   process.env.NAUCTO_MCP_HOSTS = `127.0.0.1:${local.port}`;
-  delete process.env.PIXELLAB_TOKEN;
   const { app } = await import('../src/server.js');
   handler = app;
   const url = new URL(`http://127.0.0.1:${local.port}/mcp`);
@@ -114,19 +118,18 @@ test('HTTP MCP: authenticated, paginated reads, no self-approval, generation dis
     assert.equal((await fetch(url, { method: 'POST', headers: { origin: 'https://evil.invalid', authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: '{}' })).status, 403);
     await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
     const { tools } = await client.listTools();
-    for (const name of ['read_project', 'read_code', 'read_catalog', 'propose_changes', 'place_section', 'design_sfx', 'convert_midi', 'request_generation', 'render_sheet', 'render_map', 'read_sprite', 'draw_sprite', 'transform_sprite', 'compare_sprites', 'render_sound', 'bake_sample', 'transcribe_audio']) {
+    for (const name of ['read_project', 'read_code', 'save_project', 'read_save', 'compare_saves', 'merge_latest_save', 'write_code', 'read_net_permissions', 'write_net_permissions', 'search_code', 'edit_code', 'check_code', 'run_game', 'run_multiplayer', 'list_changes', 'undo_last_write', 'reset_draft', 'read_controls', 'write_controls', 'read_flags', 'write_flags', 'write_palette', 'create_sheet', 'update_sheet', 'remove_sheet', 'create_map', 'update_map', 'remove_map', 'read_sound_slot', 'remove_sound', 'search_engine_docs', 'read_engine_doc', 'design_sfx', 'convert_midi', 'render_sheet', 'render_map', 'read_sprite', 'draw_sprite', 'transform_sprite', 'compare_sprites', 'render_sound', 'bake_sample', 'transcribe_audio']) {
       assert.ok(tools.some(tool => tool.name === name), name);
     }
-    assert.ok(!tools.some(tool => /approve|apply|publish|delete/.test(tool.name)));
+    assert.ok(!tools.some(tool => /approve|apply|publish/.test(tool.name)));
+    assert.ok(!tools.some(tool => tool.name === 'propose_changes' || tool.name === 'list_proposals'));
     const summary = await client.callTool({ name: 'read_project', arguments: {} });
     const parsed = JSON.parse((summary.content as { text: string }[])[0]!.text) as { snapshotHash: string; sheets: unknown[] };
-    assert.equal(parsed.snapshotHash, 'a'.repeat(64));
+    assert.match(parsed.snapshotHash, /^[a-f0-9]{64}$/);
     assert.equal(JSON.stringify(parsed).includes('0000000000'), false, 'the summary does not carry pixel data');
     const code = await client.callTool({ name: 'read_code', arguments: { fileId: 'main', fromLine: 2 } });
     assert.match((code.content as { text: string }[])[0]!.text, /"text":"print\(2\)"/);
-    const generation = await client.callTool({ name: 'request_generation', arguments: { request: { kind: 'sprite', prompt: 'knight', width: 16, height: 16, palette: new Array(16).fill('#000000') } } });
-    assert.equal(generation.isError, true);
-    assert.ok(!seen.some(entry => entry.includes('/jobs')), 'nothing was queued without a configured provider');
+    for (const gone of ['request_generation', 'get_generation', 'cancel_generation', 'read_catalog', 'place_section', 'resolve_level_roles', 'check_adjacency']) assert.ok(!tools.some(tool => tool.name === gone), `${gone} is gone`);
 
     type Block = { type: string; text?: string; data?: string; mimeType?: string };
     const blocks = async (name: string, args: Record<string, unknown>) => {
@@ -140,6 +143,7 @@ test('HTTP MCP: authenticated, paginated reads, no self-approval, generation dis
     };
     assert.equal((await blocks('render_sheet', { sheetId: '0', width: 32, height: 16 })).spritesPerRow, 16);
     await blocks('render_map', { mapId: '0' });
+    assert.equal((await blocks('render_map', { mapId: '0', flag: 0 })).flagged, 0);
     assert.deepEqual((await blocks('read_sprite', { sheetId: '0', x: 0, y: 0, width: 2, height: 1 })).rows, ['..']);
     const drawn = await blocks('draw_sprite', { sheetId: '0', x: 4, y: 4, rows: ['8_', '_8'] }) as { operation: { changes: unknown[] } };
     assert.deepEqual(drawn.operation.changes, [{ x: 4, y: 4, before: 0, after: 8 }, { x: 5, y: 5, before: 0, after: 8 }]);
@@ -188,7 +192,7 @@ test('a refusal arrives as a tool error, not a failed call', async () => {
     assert.match(text(refused), /use_project/);
 
     // A project this key may not reach, refused for its own reason.
-    const wrong = await other.callTool({ name: 'use_project', arguments: { projectId: 99 } });
+    const wrong = await other.callTool({ name: 'use_project', arguments: { projectId: '00000000-0000-4000-8000-000000000099' } });
     assert.equal(wrong.isError, true);
     assert.match(text(wrong), /is not one of the projects this key reaches/);
   } finally {
@@ -207,7 +211,7 @@ test('a key that reaches several games picks one and works there, and refuses un
 
     // Discovery works with nothing chosen, and says what the session is on.
     const listed = toolJson(await client.callTool({ name: 'list_projects', arguments: {} }));
-    assert.deepEqual((listed['projects'] as { projectId: number }[]).map(p => p.projectId), [11, 22]);
+    assert.deepEqual((listed['projects'] as { projectId: string }[]).map(p => p.projectId), [MOON, TOWER]);
     assert.equal(listed['multiProject'], true);
     assert.equal(listed['currentProjectId'], null);
 
@@ -217,29 +221,29 @@ test('a key that reaches several games picks one and works there, and refuses un
     assert.match(text(await tooEarly), /use_project/);
 
     // A project this key cannot reach is refused, not sent on to the Backend.
-    const forbidden = await client.callTool({ name: 'use_project', arguments: { projectId: 99 } });
+    const forbidden = await client.callTool({ name: 'use_project', arguments: { projectId: '00000000-0000-4000-8000-000000000099' } });
     assert.equal(forbidden.isError, true);
     assert.match(text(await forbidden), /not one of the projects/);
 
     // Choosing makes the session work there, and the choice outlives the request that made it.
-    const chosen = await client.callTool({ name: 'use_project', arguments: { projectId: 22 } });
+    const chosen = await client.callTool({ name: 'use_project', arguments: { projectId: TOWER } });
     assert.equal(chosen.isError, undefined);
     await client.callTool({ name: 'read_project', arguments: {} });
     await client.callTool({ name: 'read_project', arguments: {} });
-    assert.deepEqual(shared.scopes, ['22', '22'], 'both reads reached the chosen project, in later requests');
+    assert.deepEqual(shared.scopes, [TOWER, TOWER], 'both reads reached the chosen project, in later requests');
 
     // And it can move to the other game the key reaches. This is the part a stub that ignored the
     // project header could not check: the Backend narrows its reachability list to whatever is
     // selected, so validating a new choice against that list makes every other project look out of
     // reach and a session that had chosen once could never move again.
-    await client.callTool({ name: 'use_project', arguments: { projectId: 11 } });
+    await client.callTool({ name: 'use_project', arguments: { projectId: MOON } });
     await client.callTool({ name: 'read_project', arguments: {} });
-    assert.deepEqual(shared.scopes, ['22', '22', '11']);
+    assert.deepEqual(shared.scopes, [TOWER, TOWER, MOON]);
     const nowOn = toolJson(await client.callTool({ name: 'list_projects', arguments: {} }));
-    assert.equal(nowOn['currentProjectId'], 11);
+    assert.equal(nowOn['currentProjectId'], MOON);
     // Both are still listed, and `multiProject` still says so. Reporting one here would leave a
     // model that wanted to switch with nothing to switch to and no way to learn the others exist.
-    assert.equal((nowOn['projects'] as { projectId: number }[]).length, 2);
+    assert.equal((nowOn['projects'] as { projectId: string }[]).length, 2);
     assert.equal(nowOn['multiProject'], true);
   } finally {
     await client.close();
@@ -262,14 +266,14 @@ test('two conversations on one key choose independently', async () => {
   const first = await connect();
   const second = await connect();
   try {
-    await first.callTool({ name: 'use_project', arguments: { projectId: 11 } });
+    await first.callTool({ name: 'use_project', arguments: { projectId: MOON } });
     // The other conversation never chose, and must not have been moved by the first one.
     const other = toolJson(await second.callTool({ name: 'list_projects', arguments: {} }));
     assert.equal(other['currentProjectId'], null, 'one conversation choosing must not move another');
     // And it can choose for itself.
-    await second.callTool({ name: 'use_project', arguments: { projectId: 22 } });
-    assert.equal(toolJson(await first.callTool({ name: 'list_projects', arguments: {} }))['currentProjectId'], 11);
-    assert.equal(toolJson(await second.callTool({ name: 'list_projects', arguments: {} }))['currentProjectId'], 22);
+    await second.callTool({ name: 'use_project', arguments: { projectId: TOWER } });
+    assert.equal(toolJson(await first.callTool({ name: 'list_projects', arguments: {} }))['currentProjectId'], MOON);
+    assert.equal(toolJson(await second.callTool({ name: 'list_projects', arguments: {} }))['currentProjectId'], TOWER);
   } finally {
     await first.close();
     await second.close();
@@ -284,7 +288,7 @@ test('a choice that stops being reachable is forgotten, not held against the key
   const client = new Client({ name: 'test', version: '1' });
   try {
     await client.connect(new StreamableHTTPClientTransport(shared.url, { requestInit: { headers: { authorization: `Bearer ${shared.multiToken}` } } }));
-    await client.callTool({ name: 'use_project', arguments: { projectId: 22 } });
+    await client.callTool({ name: 'use_project', arguments: { projectId: TOWER } });
     shared.revoke();
 
     // Refused, and saying why it really is: not "this key covers several projects", which is a
@@ -298,8 +302,8 @@ test('a choice that stops being reachable is forgotten, not held against the key
     // With the grant back, the session can choose again rather than being stuck.
     shared.unlink();
     const reachable = toolJson(await client.callTool({ name: 'list_projects', arguments: {} }));
-    assert.equal((reachable['projects'] as { projectId: number }[]).length, 2);
-    const chosen = await client.callTool({ name: 'use_project', arguments: { projectId: 11 } });
+    assert.equal((reachable['projects'] as { projectId: string }[]).length, 2);
+    const chosen = await client.callTool({ name: 'use_project', arguments: { projectId: MOON } });
     assert.equal(chosen.isError, undefined);
   } finally {
     shared.unlink();
@@ -336,20 +340,20 @@ test('flooding the map with one key does not flush another key\'s choice', async
 
   // A bystander that has chosen a project, which is what the flooder must not cost it.
   const victim = await connect(shared.victimToken);
-  await victim.callTool({ name: 'use_project', arguments: { projectId: 11 } });
+  await victim.callTool({ name: 'use_project', arguments: { projectId: MOON } });
   const flooder = await connect(shared.multiToken);
   try {
 
     // More distinct conversations on the flooder's key than the map holds.
     for (let i = 0; i < 1100; i += 1) {
       const c = await connect(shared.multiToken);
-      await c.callTool({ name: 'use_project', arguments: { projectId: i % 2 ? 11 : 22 } });
+      await c.callTool({ name: 'use_project', arguments: { projectId: i % 2 ? MOON : TOWER } });
       await c.close();
     }
 
     // Still on the project it chose, and still able to read.
     const listed = toolJson(await victim.callTool({ name: 'list_projects', arguments: {} }));
-    assert.equal(listed['currentProjectId'], 11);
+    assert.equal(listed['currentProjectId'], MOON);
     // And it can still read, which it could not if the flood had taken its choice: with nothing
     // remembered it is told to choose, and every other tool refuses.
     const read = await victim.callTool({ name: 'read_project', arguments: {} });

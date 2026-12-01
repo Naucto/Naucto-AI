@@ -1,0 +1,10 @@
+# Joins the network of a Backend started from its own compose (named `naucto` there, or NAUCTO_NETWORK),
+# so the default NAUCTO_BACKEND_URL, http://backend:3000, resolves.
+services:
+  naucto-ai:
+    networks: [backend]
+
+networks:
+  backend:
+    name: ${NAUCTO_NETWORK:-naucto}
+    external: true

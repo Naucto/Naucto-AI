@@ -1,3 +1,4 @@
+import { midiToNoteName } from '@naucto/engine/sound';
 import { deflateSync } from 'node:zlib';
 
 /*
@@ -163,7 +164,12 @@ export interface GridView {
   /** Unit the rulers count in, in source pixels: 1 labels pixels, 8 labels tiles. */
   unit?: number;
   label?: string;
+  /** Cells coloured over, by column and row of the picture, with what the colour means under it. */
+  marks?: { cells: readonly (readonly [number, number])[]; legend: string };
 }
+
+/** Over any palette, the one colour that is in neither of the defaults. */
+const MARK: Rgba = [255, 0, 255, 255];
 
 /**
  * A grid of palette indices, enlarged, with a checkerboard for transparency, cell lines and rulers
@@ -176,7 +182,9 @@ export function gridPicture(grid: Grid, palette: string[], view: GridView = {}):
   const unit = view.unit ?? 1;
   const ruler = Canvas.measure(String(Math.floor((Math.max(ox + grid.width, oy + grid.height)) / unit)), 1) + 4;
   const top = (view.label ? 8 : 0) + 8;
-  const canvas = new Canvas(ruler + grid.width * scale + 2, top + grid.height * scale + 2);
+  const legend = view.marks?.legend;
+  const below = top + grid.height * scale + 2;
+  const canvas = new Canvas(Math.max(ruler + grid.width * scale + 2, legend ? ruler + 8 + Canvas.measure(legend) + 2 : 0), below + (legend ? 9 : 0));
   if (view.label) canvas.text(ruler, 1, view.label, INK);
   drawGrid(canvas, grid, palette, ruler, top, scale);
   // Ruler marks where a label fits without touching the next one.
@@ -198,6 +206,15 @@ export function gridPicture(grid: Grid, palette: string[], view: GridView = {}):
     const line: Rgba = [255, 255, 255, 60];
     for (let px = cell - (ox % cell || cell); px < grid.width; px += cell) if (px > 0) canvas.rect(ruler + px * scale, top, 1, grid.height * scale, line);
     for (let py = cell - (oy % cell || cell); py < grid.height; py += cell) if (py > 0) canvas.rect(ruler, top + py * scale, grid.width * scale, 1, line);
+  }
+  if (view.marks && legend) {
+    const side = cell * scale;
+    for (const [col, row] of view.marks.cells) {
+      canvas.rect(ruler + col * side, top + row * side, side, side, [MARK[0], MARK[1], MARK[2], 110]);
+      canvas.frame(ruler + col * side, top + row * side, side, side, MARK);
+    }
+    canvas.rect(ruler, below + 2, 5, 5, MARK);
+    canvas.text(ruler + 8, below + 2, legend, INK);
   }
   canvas.frame(ruler - 1, top - 1, grid.width * scale + 2, grid.height * scale + 2, DIM);
   return canvas;
@@ -241,8 +258,6 @@ const TRACK_COLOURS: Rgba[] = [
 
 export interface RollNote { start: number; end: number; pitch: number; volume: number; lane: number; drum?: boolean }
 
-const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-const noteName = (pitch: number): string => `${NAMES[pitch % 12]!}${Math.floor(pitch / 12) - 1}`;
 
 /**
  * Notes as bars over time and pitch: colour is the instrument, brightness the volume, and dashed
@@ -262,7 +277,7 @@ export function pianoRoll(notes: RollNote[], duration: number, options: { lanes?
   for (let p = low; p <= high; p++) {
     const y = top + (high - p) * row;
     if ([1, 3, 6, 8, 10].includes(p % 12)) canvas.rect(left, y, plot, row, [30, 30, 40, 255]);
-    if (p % 12 === 0) { canvas.rect(left, y + row - 1, plot, 1, [60, 60, 76, 255]); canvas.text(1, y + row - 5, noteName(p), DIM); }
+    if (p % 12 === 0) { canvas.rect(left, y + row - 1, plot, 1, [60, 60, 76, 255]); canvas.text(1, y + row - 5, midiToNoteName(p), DIM); }
   }
   for (const mark of options.marks ?? []) for (let y = top; y < top + rows * row; y += 4) canvas.rect(x(mark), y, 1, 2, [120, 120, 150, 255]);
   const tick = [0.25, 0.5, 1, 2, 5, 10, 15, 30, 60].find(s => duration / s <= 12) ?? 60;

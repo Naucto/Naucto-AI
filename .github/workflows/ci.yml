@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # From the lockfile and nothing cached: a vendored engine that does not match it fails here.
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t naucto-ai .
+      - name: The service answers, and a game runs apart from it
+        run: |
+          docker run -d --name ai -p 3100:3100 naucto-ai
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:3100/healthz && break; sleep 1; done
+          curl -sf http://127.0.0.1:3100/healthz
+          docker exec ai node_modules/.bin/tsx -e "import('./src/runner.ts').then(async ({ runGame }) => { const { openState } = await import('@naucto/engine/headless'); const open = openState('AAA='); open.game.seedDefaults(); const run = await runGame(open.save(), { frames: 5, held: [], draws: 5 }); if (run.error || run.frames !== 5) throw new Error(JSON.stringify(run)); })"

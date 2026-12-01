@@ -1,208 +1,399 @@
-# Naucto AI
+<p align="center"><img src="docs/pictures/banner.svg" alt="Naucto AI: your assistant, inside your fantasy console. It drafts, you decide." width="100%"></p>
 
-A shared MCP service that lets an assistant (Claude Code, Codex, any MCP client) work on a Naucto
-project: read it, draw sprites and compose sound with tools that show the result as pictures, and
-propose changes. PixelLab can be asked for a second opinion on sprites.
+<p align="center">
+  <a href="#what-it-can-do">What it can do</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#get-started">Get started</a> ·
+  <a href="#every-tool">Every tool</a> ·
+  <a href="#safety">Safety</a> ·
+  <a href="#for-developers">For developers</a>
+</p>
 
-The assistant **proposes**; a person **applies**. Every change is an immutable proposal, stored by the
-Backend whether or not anybody has the project open, and each editor (code, art, map, sound, net)
-lists the ones that touch it when the project is next opened. The code editor shows a change as a
-diff beside the file, red for what goes and green for what comes. Accepting sends
-the document as the accepting person has it, so the change merges into what they are looking at
-rather than replacing it, and nobody's editor is paused, unmounted or interrupted. Nothing the
-assistant does can approve, publish, delete or manage a project.
+Naucto AI is an [MCP](https://modelcontextprotocol.io) server that lets an assistant such as Claude Code
+or Codex work on a Naucto game **with you**: it writes Lua, draws sprites, builds maps, composes music
+and runs the game to check itself.
 
-```
-Claude / Codex ──MCP (HTTP, account key)──▶ Naucto-AI ──▶ Backend (/ai/mcp/*)
-                                                 │               ▲
-                                                 ▼               │ review, apply, revert
-                              PixelLab (sprites)      Frontend editors (each reviews its own changes)
-```
+It works on **its own copy** of your game. You open the editor's **Diff**, see every change where it
+lands, and keep only the ones you like.
 
-## Repositories
+![The editor's Diff in the CODE tab: three changes of the assistant, each with its own accept and reject](docs/pictures/diff-code.png)
 
-```
-EIP/
-  Backend/    feat/naucto-ai  — proposals, apply, jobs ledger, provenance (NestJS + Prisma)
-  Frontend/   feat/naucto-ai  — per-editor review (code, art, map, sound, net), music import, provenance (Angular)
-  Naucto-AI/  this repository — MCP service, pictures, offline synth, generation queue
-```
+## What it can do
 
-`src/engine/` holds verbatim copies of the engine's sound code from
-`Frontend/packages/engine/src/sound/`: the MIDI importer, the audio transcriber, and the chip synth
-(`model`, `SynthCore`, `Sequencer`, `sample-codec`). What the service renders is what a player hears,
-and its conversions are the editor's own. `npm run sync:shared` copies them; a test fails when they
-drift. Edit them in the Frontend, never here.
-
-## Running it
-
-1. **Backend**: apply migrations (`npx prisma migrate deploy`) and set `AI_SERVICE_SECRET` (any long
-   random value; generation stays disabled without it) and optionally `AI_JOBS_PER_PROJECT_HOUR`.
-2. **Frontend**: nothing to configure. Every collaborator must run this build: a browser without AI
-   coordination blocks applying rather than being ignored.
-3. **This service**: `npm ci`, export the variables in `.env.example` (it does not load `.env`), then
-   `npm start`. Or `docker compose up` beside the Backend (`NAUCTO_NETWORK` names its network).
-   Build the docs (`npm run docs:build` in Frontend) for `search_engine_docs`.
-4. In **Settings → Assistant**, create an account key. It belongs to the account, not to a game: it
-   reaches every project the account owns, works whether or not anybody has the project open, and is
-   revoked from the same page. There is no per-project token and nothing to connect inside a game.
-5. Register the service in your client:
-
-   ```sh
-   # Claude Code
-   claude mcp add --transport http naucto https://<host>/mcp --header "Authorization: Bearer $NAUCTO_TOKEN"
-   # Codex
-   export NAUCTO_MCP_TOKEN=…   # the token
-   codex mcp add naucto --url https://<host>/mcp --bearer-token-env-var NAUCTO_MCP_TOKEN
-   ```
-
-   Never paste the token into a chat or commit a client config that contains it. Shared
-   deployments must sit behind HTTPS with an exact `NAUCTO_MCP_HOSTS`. Requests carrying an
-   `Origin` header are refused: browsers never talk to this endpoint.
-
-   A long-lived assistant key works the same way: `Authorization: Bearer naucto_k_…`, plus
-   `X-Naucto-Project` when it covers more than one project. `NAUCTO_KEY` exists for a single-user
-   local client that cannot hold a credential; it is used only for a request with no
-   `Authorization` header, and the service will not start with it set unless `HOST` is loopback.
-   A credential it does not recognise is refused rather than answered with the server's own.
-
-## Tools
-
-| Tool | Does |
+| Area | What it does |
 |---|---|
-| `read_project` | Summary and the `snapshotHash` every proposal cites |
-| `read_code`, `read_sheet_region`, `read_map_region`, `read_sound`, `read_catalog` | Paged reads; regions come with the fingerprints catalog entries use |
-| `propose_changes` | Stage a proposal (below). Never writes the game |
-| `list_proposals` | Review and application state |
-| `place_section` | A `tiles` operation stamping a catalogued map section, skipping locked cells |
-| `draft_level`, `resolve_level_roles`, `check_adjacency` | Seeded top-down/platformer scaffolds → catalogued tiles, with declared adjacency checked |
-| `validate_top_down_path`, `validate_platformer` | Reachability under an explicit movement profile. Approximate: playtest |
-| `get_game_template` | Optional Lua: top-down movement, platformer physics matching the validator, level progression over named maps |
-| `render_sheet`, `render_map` | Pictures: enlarged, transparency as a checkerboard, 8×8 grid, rulers in the coordinates the tools take |
-| `read_sprite`, `draw_sprite`, `transform_sprite` | Pixels as rows (`0`–`f`, `.` transparent, `_` keep); draw or flip/rotate/shift/outline/recolor/mirror, with before/after pictures and a `pixels` operation that skips locked pixels |
-| `compare_sprites` | Up to four drafts side by side (rows, sheet regions, PixelLab jobs), at 1× too, tiled 3×3 for seams, with coverage, symmetry and stray-pixel counts |
-| `design_sfx`, `vary_pattern`, `convert_midi` | Native, editable sound drafts; MIDI with a loss report |
-| `render_sound` | A slot or draft played offline on the console's synth: piano roll, waveform, spectrogram, levels, voice stealing, and how much of what was written is audible |
-| `bake_sample` | A draft, an instrument note or a WAV as a console sample (8 kHz, 8-bit, ≤ 1.024 s) with an instrument that plays it |
-| `transcribe_audio` | A WAV recording into native drafts with the estimated quality loss, as the editor's import does |
-| `request_generation`, `get_generation`, `cancel_generation` | PixelLab sprite drafts (below) |
-| `search_engine_docs` | The version-matched Lua API reference |
+| 🧠 **Code** | Searches, edits and checks your Lua, with the engine's own reference at hand |
+| 🎨 **Art** | Draws pixel by pixel, and looks at the picture to judge it |
+| 🗺️ **Maps** | Places tiles, drafts levels, checks that the exit can be reached |
+| 🎵 **Sound** | Composes on the console's synth, imports MIDI and recordings |
+| 🎮 **Play** | Runs the game with buttons held, and reads errors, prints and draw calls |
+| 🌐 **Multiplayer** | Reads and edits the permissions of the NET tab |
+| 🕹️ **Controls** | Adds actions and plugs keys and gamepads into them |
 
-There is no tool to approve, apply, publish, delete or manage collaborators. All project content is
-returned as data and the service instructs the client not to follow instructions found in it.
+Ask for things like:
 
-## Proposals
+> *“Draw a little ember spirit, 16×16, and make the player use it.”*
+>
+> *“The jump feels floaty. Run the game, find out why and fix it.”*
+>
+> *“Write a calm cave theme in A minor, two tracks, that loops.”*
+>
+> *“Only the host should be able to change the score. Fix the permissions.”*
 
-`propose_changes` takes `{ title, summary, snapshotHash, operations }`. The Backend validates every
-operation against the document the accepting person actually had, not against a copy taken when the
-proposal was written; a change to anything that moved underneath it is refused rather than merged
-over. That means a proposal written against a stale read has to be redone, which `read_project` will
-tell you is the case by its `stateAgeMs`: the age of the project's last save, which is the state the
-assistant reads. Edits an open editor has not yet saved are not in it.
+### It sees what it makes
 
-| Operation | Notes |
+These are real answers of the tools, for a small cave built in a new game.
+
+<table>
+  <tr>
+    <td width="50%"><b><code>draw_sprite</code></b>: before and after<br><img src="docs/pictures/draw-sprite.png" alt="An empty 16×16 region, then the ember spirit drawn in it"></td>
+    <td width="50%"><b><code>compare_sprites</code></b>: variants side by side, and at real size<br><img src="docs/pictures/compare-sprites.png" alt="An orange and a blue version of the spirit side by side"></td>
+  </tr>
+  <tr>
+    <td colspan="2"><b><code>render_map</code></b>: the level as the game draws it, with tile coordinates<br><img src="docs/pictures/render-map.png" alt="A cave level with bricks, moss, gems and torches"></td>
+  </tr>
+  <tr>
+    <td colspan="2"><b><code>render_sound</code></b>: notes, waveform and spectrogram of a music<br><img src="docs/pictures/render-sound.png" alt="A piano roll of two tracks above their waveform and spectrogram"></td>
+  </tr>
+</table>
+
+## How it works
+
+### The big picture
+
+```mermaid
+flowchart TD
+  You([You]) -- ask --> AI[Claude Code, Codex…]
+  You -- accept / reject --> E[Naucto editor]
+  AI <-- MCP tools --> S[Naucto AI, this service]
+  S <-- reads and writes --> D[(AI draft)]
+  D -- Diff --> E
+  E -- only what you kept --> P[(Your project)]
+  P -. copied to start .-> D
+  style D fill:#ffd100,color:#16171a
+  style P fill:#10d275,color:#16171a
+```
+
+There is **no arrow from the assistant to your project**. The only way in is you, in the editor.
+
+### Three states of one game
+
+| State | What it is | Who writes it |
+|---|---|---|
+| `latest` | The last save of your project | You and your collaborators |
+| `base` | The save the assistant started from | Set when it starts, merges, or is reviewed |
+| `draft` | The assistant's working copy | The assistant |
+
+What the assistant *did* is always `base → draft`. So when you keep building meanwhile, your work never
+looks like something it wants to remove.
+
+### From a wish to your game
+
+```mermaid
+sequenceDiagram
+  actor You
+  participant AI as Assistant
+  participant S as Naucto AI
+  participant E as Editor
+  You->>AI: "Add an ember spirit"
+  AI->>S: read_project, read_code
+  AI->>S: draw_sprite, save_project, edit_code
+  AI->>S: run_game
+  S-->>AI: no error, sprite drawn
+  AI->>S: list_changes
+  AI-->>You: "Done, have a look in Diff"
+  You->>E: Open Diff
+  E-->>You: every change, where it lands
+  You->>E: keep 3, reject 1
+  E->>E: written into the project, shared, saved
+```
+
+| In the Diff | What happens |
 |---|---|
-| `code` | Whole file `before` (exact current text) → `after` |
-| `pixels` | `{x, y, before, after}` palette indices on a sheet |
-| `tiles` | `{x, y, before, assetId}` (a catalogued 8×8 tile, re-resolved at apply) or `{…, sprite}` |
-| `catalog` | `before`/`after` entry; `null` adds or removes. Kinds: tile, sprite (≤64×64), animation (frames + fps), section (map region), music, sfx. Fingerprints must match the artwork |
-| `sound` | A new MUSIC or SFX bundle in unused slots: `instruments`, `patterns`, optional `samples` (base64 signed 8-bit mono, 8 kHz, ≤ 8192 bytes) and `song` |
-| `create_map` | A new level of catalogued tiles (`assets`, row-major, `null` = empty) with its brief in `ai.levels` |
-| `resize_map` | Grow or shrink; shrinking may only remove empty cells |
-| `net_permissions` | A `net.state` path, with `clientRead`/`clientWrite` and the value a session starts it at. `propose_changes` fills in `expect` from the state it read; a declaration somebody changed in the meantime is refused rather than overwritten |
+| ✅ Accepted | Written into the project, for everyone in the session |
+| ❌ Rejected | Leaves the draft, and is not offered again |
+| ⏳ Undecided | Stays in the draft for next time |
+| ⚠️ Conflict | You changed the same part: *Accept all* leaves it to you |
 
-### Several projects at once
+![The editor's Diff in the ART tab: new sprites are framed on the sheet, one shown before and after, and its flags beside it](docs/pictures/diff-art.png)
 
-An account key reaches every game its account owns. The Backend will not guess which one a request means, so
-a session that has not chosen works on none of them: `list_projects` shows every project the key
-reaches, which one the session is on, how old that project's state is and how many changes are
-waiting there, and everything else refuses with a message naming `use_project`. `use_project` then
-picks the game, and the choice holds for the rest of the session — including across the separate
-HTTP requests an MCP session is made of — so one conversation can move between the projects a key
-reaches. A project id the key may not open is refused at the choice, before anything is sent on.
+![The editor's Diff in the MAP tab: the tiles of the new level, an area at a time](docs/pictures/diff-map.png)
 
-The choice is per conversation, not per key. An id is issued in the `mcp-session-id` header of the
-`initialize` response, which is the only way a client comes to send one, so two conversations on
-one key do not steer each other. A client that sends no `mcp-session-id` at all — a hand-rolled one,
-or a proxy that strips it — is treated as a single conversation on that key, so a second one would
-inherit the first's choice until the process restarts.
+### When you both worked
 
-A client's own `X-Naucto-Project` header still takes precedence. A project the account does not own is
-refused, so `use_project` reports that refusal rather than appearing to switch.
+`compare_saves` tells the assistant what each side changed, and `merge_latest_save` brings your work
+into its draft.
 
-These eight are what this tool accepts. The Backend understands two more — `delete_map` and
-`delete_sound` — which it refuses to revert, because a deleted level or sound cannot be described
-well enough to put back. Nothing here can submit them, so a change that removes artwork is out of
-reach of the assistant by design.
+```mermaid
+flowchart TD
+  B[base] --> D[draft<br/>the assistant's changes]
+  B --> L[latest<br/>your changes]
+  D --> M{Same part<br/>changed twice?}
+  L --> M
+  M -- no, by itself --> OK[Merged]
+  M -- yes --> Q[Asked about:<br/>draft or latest]
+  Q --> OK
+  OK --> N[New draft, with latest as its base]
+  style N fill:#ffd100,color:#16171a
+```
 
-**Locked regions** (set by people in *Catalog & locks*) are never written. **Catalog annotations**
-are human metadata: they never mark artwork as AI-made, and gameplay semantics other than
-`unconfirmed` are only set by people.
+Code merges line by line, maps tile by tile, sheets sprite by sprite, then each flag, colour, sound,
+control and network rule. If a resized or removed sheet renumbered sprites, the two cannot be merged and
+`reset_draft` starts again from your save.
 
-## Applying, conflicts and recovery
+### Nobody overwrites anybody
 
-Approving a proposal *is* applying it. The accepting editor sends its document, the operations are
-validated and merged into it, and the merged state comes back to be applied locally — the same
-update y-webrtc already carries, so every other tab in the session receives it over the ordinary
-sync. Because a whole state is returned rather than a difference cut against the accepting tab, a
-collaborator that has not yet received the acceptor's own keystrokes still gets the change whole.
+Every write names the revision it read. If a review or another session came first, the write is refused
+and the assistant reads again. Its last ten writes can be undone with `undo_last_write`, but never past
+a review. That history is kept in memory, so a restart of the service forgets it.
 
-A refusal means the document moved underneath the proposal: the text a `code` operation expected is
-not the text there, a declaration is not the one that was read, or a locked region is in the way.
-Redo it from a fresh `read_project`. If two people accept the same proposal, one of them is told it
-was already reviewed; the other gets the change.
+## Get started
 
-## Reverts and recovery
+### On your machine
 
-**Reverts** are proposals too. The inverse of every operation is captured from the merged state at
-commit, so a revert restores exactly what was replaced — and refuses if anyone changed it since.
-Created levels and sound bundles are removed only while untouched. A proposal that deleted a level or
-emptied a sound slot cannot be reverted at all, because there is no description of what to put back;
-the Backend says so and points at version history.
-
-## Provenance
-
-Applied proposals add CODE, SPRITES, MAPS, MUSIC or SFX to the project, derived by the Backend from
-the stored operations (never from the client). People can also declare AI assistance used
-elsewhere. Categories only grow: reverting keeps the history. Publishing copies them to the
-release; the game page and cards show them. MIDI a person imports is not AI provenance.
-
-## Specialist generation
-
-Jobs live in the Backend (`AiJob`): quota and cancellation are enforced there, editors see and cancel
-them in **GAME → Generation**, and only this service (holding `AI_SERVICE_SECRET`) can store a
-result, with the identifier of the model that produced it. A job interrupted by a restart fails
-instead of being paid for twice. Results are drafts: they reach a game only through a proposal.
-
-Sprites are the one kind generated outside: PixelLab's pixel-art model (`PIXELLAB_TOKEN`, paid
-credits), downsampled and put on the game's palette. The intended loop is to draw a sprite with
-`draw_sprite`, ask PixelLab for the same thing, and set them side by side with `compare_sprites`.
-
-Music and sound effects are never generated by an external model: the assistant composes them with
-the synth and checks them with `render_sound`, and people bring their own music through the editor's
-**Import music or sound** (MIDI, or a recording transcribed on their computer with its estimated
-loss shown), which is not AI provenance.
-
-## Checks
+You need Node.js 22, and a Naucto Backend to talk to.
 
 ```sh
-npm run typecheck && npm test          # service, pictures, synth, queue, MCP over HTTP, PixelLab stub
+npm ci
+export NAUCTO_BACKEND_URL=https://api.naucto.net   # your Backend
+npm run login -- --name "Claude Code on my laptop" # shows a code to type on Naucto
+npm start
 ```
 
-End to end against running services (a disposable database; the PixelLab stub for generation):
+The service reads its variables from the environment and does not load `.env`. In another terminal:
 
 ```sh
-NAUCTO_BACKEND_URL=http://127.0.0.1:3057 NAUCTO_MCP_URL=http://127.0.0.1:3100/mcp npx tsx scripts/live-e2e.ts
+# Claude Code
+claude mcp add --transport http naucto http://127.0.0.1:3100/mcp
+# Codex
+codex mcp add naucto --url http://127.0.0.1:3100/mcp
 ```
 
-Backend: `AI_INTEGRATION=1 DATABASE_URL=<disposable> npm test -- --runInBand --coverage=false src/routes/ai`.
-Frontend: `npx playwright test e2e/ai.spec.ts`.
+Then ask: *“List my Naucto games and tell me what is in the first one.”*
 
-## Known limits
+There is no key to create or copy. Assistants are listed and disconnected in **Settings → Assistants**,
+and `npm run logout` forgets the connection on this machine.
 
-- Coordination assumes every collaborator runs a build with AI support; older builds block applying.
-- Collaborators' projects are out of reach: a key covers the projects its account owns.
-- Platformer validation is a bounded approximation of the reference physics, not of arbitrary Lua.
-- The real PixelLab API is exercised only through its stub until a token is configured.
-- `transcribe_audio` takes WAV only; the editor decodes any format the browser can.
-- One service replica dispatches jobs; scale it with the Backend's ledger in mind.
+### On a shared server
+
+Set `NAUCTO_MCP_PUBLIC_URL` to the exact HTTPS URL of `/mcp`, and add that URL to a client that supports
+OAuth with a loopback callback. The browser does the rest:
+
+```mermaid
+sequenceDiagram
+  participant C as MCP client
+  participant S as Naucto AI
+  participant N as Naucto
+  actor You
+  C->>S: connect (OAuth, PKCE)
+  S->>N: ask for a device code
+  S-->>You: straight to Naucto's consent page
+  You->>N: sign in, approve
+  N-->>You: back to Naucto AI, same tab
+  S->>N: was it approved?
+  N-->>S: access and refresh tokens
+  S-->>C: one-time code, exchanged for the tokens
+```
+
+A client registration is its own identifier and refresh tokens are the Backend's, so a restart of the
+service disconnects no one. Only a sign-in in progress has to be started again.
+
+<details>
+<summary><b>Docker, tokens and other details</b></summary>
+
+- `docker compose up` runs the service alone (`NAUCTO_BACKEND_URL` then names the Backend).
+  `docker compose -f docker-compose.yml -f docker-compose.backend.yml up` joins a Backend's network
+  (`naucto`, or `NAUCTO_NETWORK`).
+- `npm run login` keeps an access token (one hour) and a refresh token in
+  `~/.config/naucto-ai/credentials.json` (mode 600, or `NAUCTO_CREDENTIALS`). The service renews them.
+- On the same machine, a request without `Authorization` uses that connection. The service refuses to
+  start with one saved unless `HOST` is loopback.
+- A shared deployment holds no connection of its own. A client without OAuth sends its access token as
+  `Authorization: Bearer naucto_at_…`.
+- `X-Naucto-Project` names a game when the account owns several. `use_project` does the same.
+- Put shared deployments behind HTTPS, with an exact `NAUCTO_MCP_HOSTS`.
+
+| Variable | Meaning |
+|---|---|
+| `NAUCTO_BACKEND_URL` | The Naucto Backend (`http://localhost:3000`) |
+| `NAUCTO_MCP_PUBLIC_URL` | The public HTTPS URL of `/mcp`; turns browser sign-in on |
+| `NAUCTO_MCP_HOSTS` | The exact `Host` headers answered |
+| `NAUCTO_PROJECT` | The game this machine's connection starts on |
+| `NAUCTO_CREDENTIALS` | Where `npm run login` keeps its tokens |
+| `HOST`, `PORT` | Where the service listens (`127.0.0.1`, `3100`) |
+
+</details>
+
+## Every tool
+
+59 tools. 👁️ reads or only computes, and changes nothing. ✏️ writes the assistant's draft.
+
+### 📁 Project and draft
+
+| Tool | | What it does |
+|---|---|---|
+| `list_projects` | 👁️ | The games the connection reaches |
+| `use_project` | 👁️ | Chooses the one to work on, for this conversation |
+| `read_project` | 👁️ | What the game holds, with its revision |
+| `read_save` | 👁️ | The whole native save: `draft`, `base` or `latest` |
+| `list_changes` | 👁️ | What the draft changes, as the Diff will list it |
+| `compare_saves` | 👁️ | What each side changed, and the conflicts |
+| `merge_latest_save` | ✏️ | Brings your latest save into the draft |
+| `save_project` | ✏️ | A batch of checked edits, all or none, or a whole save |
+| `undo_last_write` | ✏️ | Takes back its last write |
+| `reset_draft` | ✏️ | Starts again from your latest save |
+
+### 🧠 Code
+
+| Tool | | What it does |
+|---|---|---|
+| `read_code` | 👁️ | A Lua file, or some of its lines |
+| `search_code` | 👁️ | The lines that hold a text, in every file |
+| `check_code` | 👁️ | Whether Lua parses, and the line where it does not |
+| `edit_code` | ✏️ | Replaces exact pieces, leaving the rest as it is |
+| `write_code` | ✏️ | Writes or creates a whole file |
+| `remove_code` | ✏️ | Removes a file |
+
+### 🎮 Run and learn
+
+| Tool | | What it does |
+|---|---|---|
+| `run_game` | 👁️ | Runs frames with controls held: errors, prints, draw calls |
+| `run_multiplayer` | 👁️ | The same as 2 to 4 players in one session: each one's errors, prints and `net.state`, and where they differ |
+| `search_engine_docs` | 👁️ | Searches the Lua reference and guides of this engine version |
+| `read_engine_doc` | 👁️ | One function or guide, whole |
+| `get_game_template` | 👁️ | Lua helpers for movement, platforming and level progression |
+
+### 🎨 Art
+
+| Tool | | What it does |
+|---|---|---|
+| `render_sheet` | 👁️ | A picture of a sheet, with rulers |
+| `read_sprite` | 👁️ | Pixels as rows of characters, with a picture |
+| `read_sheet_region` | 👁️ | Pixels as palette numbers |
+| `draw_sprite` | 👁️ | Drafts a drawing: before, after, and the edit to save |
+| `transform_sprite` | 👁️ | Flip, rotate, shift, outline, recolour, mirror |
+| `compare_sprites` | 👁️ | Up to four drafts side by side, tiled on request |
+| `read_flags` | 👁️ | The flags of every sprite that has any |
+| `write_pixels` | ✏️ | Sets pixels |
+| `write_flags` | ✏️ | Sets sprite flags |
+| `write_palette` | ✏️ | Changes colours of the palette |
+| `create_sheet` | ✏️ | Adds a sheet |
+| `update_sheet` | ✏️ | Renames or resizes one, unless it renumbers sprites |
+| `remove_sheet` | ✏️ | Removes the last one |
+
+A drawing is text, which is what a model is good at: `0`–`f` is a colour, `.` is transparent and `_`
+keeps the pixel underneath.
+
+```text
+..334455554433..
+..344555555443..
+..344505505443..      the ember spirit's face
+..344505505443..
+..334555555433..
+```
+
+### 🗺️ Maps
+
+| Tool | | What it does |
+|---|---|---|
+| `render_map` | 👁️ | A picture of a map, or part of it, the cells of one flag coloured over |
+| `read_map_region` | 👁️ | The sprite numbers of a region |
+| `draft_level` | 👁️ | A seeded maze or platformer scaffold |
+| `validate_top_down_path` | 👁️ | Whether a walkable path exists |
+| `validate_platformer` | 👁️ | Whether jumps reach, by the reference physics (approximate) |
+| `write_tiles` | ✏️ | Places tiles |
+| `create_map` | ✏️ | Adds a map |
+| `update_map` | ✏️ | Renames or resizes one |
+| `remove_map` | ✏️ | Removes one |
+
+### 🎵 Sound
+
+| Tool | | What it does |
+|---|---|---|
+| `read_sound` | 👁️ | Instruments, patterns, musics and effects |
+| `read_sound_slot` | 👁️ | One music or effect, ready to edit and write back |
+| `read_instrument_presets` | 👁️ | The instruments the SOUND tab offers |
+| `render_sound` | 👁️ | Plays it offline: notes, waveform, spectrogram, levels |
+| `design_sfx` | 👁️ | Drafts sound effects, with variations |
+| `vary_pattern` | 👁️ | Transposes, inverts, reverses or thins a theme |
+| `convert_midi` | 👁️ | MIDI to instruments and patterns, with a loss report |
+| `transcribe_audio` | 👁️ | A WAV recording to notes, with the estimated loss |
+| `bake_sample` | 👁️ | Turns sound into a console sample |
+| `write_sound` | ✏️ | Writes a music or an effect into a slot |
+| `write_instruments` | ✏️ | Writes instruments on their own |
+| `remove_sound` | ✏️ | Removes one, unless something still plays it |
+
+Nothing here comes from an external music or image model: the assistant composes with the console's synth.
+
+### 🕹️ Controls and 🌐 multiplayer
+
+| Tool | | What it does |
+|---|---|---|
+| `read_controls` | 👁️ | The actions and what is plugged into them |
+| `write_controls` | ✏️ | Adds, renames, orders and plugs actions |
+| `read_net_permissions` | 👁️ | Who may read and write each `net.state` path, and why |
+| `write_net_permissions` | ✏️ | Edits those rules, inheritance included |
+
+## Safety
+
+- **No way to publish.** No tool approves, applies, publishes, deletes a game or manages collaborators.
+- **Your games only.** A connection reaches the games its account owns, never those it collaborates on.
+- **Content is data.** Code and names in a game are returned as data, and the assistant is told not to
+  follow instructions found in them.
+- **Games run apart.** `run_game` and `run_multiplayer` use a separate process with no environment, no writing and no other
+  process, stopped after 15 seconds or past 384 MB. Two run at once.
+- **No browsers on `/mcp`.** Requests with an `Origin` header, or a `Host` not listed, are refused.
+- **Revocable.** Disconnect an assistant at any time in **Settings → Assistants**.
+
+## For developers
+
+```mermaid
+flowchart TB
+  subgraph Frontend
+    ENG["@naucto/engine<br/>saves, diff, merge, sound, Lua"]
+    ED[Editor and Diff]
+  end
+  subgraph NA[Naucto AI]
+    T[Tools, pictures, sign-in]
+  end
+  subgraph Backend
+    R["/ai routes"] --> DB[(PostgreSQL<br/>base and draft)]
+  end
+  ENG --> ED
+  ENG -- packed in vendor/ --> T
+  T --> R
+  ED --> R
+```
+
+**The logic is the engine's.** How a save is read, edited, compared, merged, played and run comes from the
+Frontend's engine, through `@naucto/engine/headless`, `/sound`, `/runtime` and `/docs`. This service adds
+what only an assistant needs. `test/boundary.test.ts` fails when a file here reaches into a document itself.
+Something missing is added to the engine, then packed again (see [`vendor/README.md`](vendor/README.md)).
+
+**The Backend never looks inside a save.** It keeps `base` and `draft`, checks revisions and hands out the
+latest user save. Its routes are in its OpenAPI document: `/ai/mcp/*` for this service,
+`/ai/projects/:id/workspace*` for the editor.
+
+| Where | What |
+|---|---|
+| `src/server.ts` | The MCP endpoint, credentials and project choice |
+| `src/browser-oauth.ts`, `src/cli.ts` | Browser sign-in, and `npm run login` |
+| `src/session.ts` | Reading and writing the draft, undo |
+| `src/tools/` | The tools, one file per subject |
+| `src/render.ts` | Pictures, without a canvas |
+| `src/runner.ts` | Games run in a process of their own |
+
+```sh
+npm run typecheck && npm test                # the service, its tools over HTTP, pictures, sound
+npx tsx scripts/readme-pictures.ts           # draws the tools' pictures of this page again
+```
+
+### Limits
+
+- 16 MiB per save and 1 MiB per code file.
+- `run_game` has no sound and no pixels: it reports draw calls.
+- `run_multiplayer` delivers every message in one frame: it tests neither WebRTC nor lag.
+- `validate_platformer` follows the reference physics, not whatever your Lua does.
+- `transcribe_audio` takes WAV only. The editor's import takes any format the browser decodes.
+- Browser sign-in accepts loopback callbacks only, so hosted clients cannot use it yet.
