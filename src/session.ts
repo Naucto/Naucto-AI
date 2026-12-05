@@ -7,8 +7,19 @@ export const stateHash = (state: string): string => sha(Buffer.from(state, 'base
 
 export const saveSource = z.enum(['draft', 'base', 'latest']);
 export type SaveSource = z.infer<typeof saveSource>;
-const saveSchema = z.object({ source: saveSource, revision: z.number().int(), snapshot: z.string(), updatedAt: z.string().nullable() });
-export type Save = z.infer<typeof saveSchema>;
+const stateSchema = z.object({ revision: z.number().int(), snapshot: z.string(), updatedAt: z.string().nullable() });
+export type Save = z.infer<typeof stateSchema> & { source: SaveSource };
+/** What a write answers: the revision it made. Its own document is not sent back. */
+const writtenSchema = z.object({ revision: z.number().int(), updatedAt: z.string().nullable() });
+
+/** A write as the Backend takes it: the revision read, and the documents as files. */
+function writeForm(revision: number, draft: string, base?: string): FormData {
+  const form = new FormData();
+  form.set('revision', String(revision));
+  form.set('draft', new Blob([Buffer.from(draft, 'base64')]), 'draft');
+  if (base !== undefined) form.set('base', new Blob([Buffer.from(base, 'base64')]), 'base');
+  return form;
+}
 
 export type Call = (path: string, body?: unknown, asProject?: string) => Promise<unknown>;
 
@@ -73,7 +84,7 @@ export class ProjectSession {
   constructor(private readonly call: Call, private readonly key: () => string) {}
 
   async save(source: SaveSource = 'draft'): Promise<Save> {
-    return saveSchema.parse(await this.call(`workspace?source=${source}`));
+    return { source, ...stateSchema.parse(await this.call(`workspace?source=${source}`)) };
   }
 
   /** Several states of one and the same revision: one written in between starts the reading again. */
@@ -111,18 +122,18 @@ export class ProjectSession {
 
   /** Replaces the draft, and its base where one is given. */
   async write(current: Save, snapshot: string, base?: { before: string; after: string }): Promise<{ revision: number; hash: string }> {
-    const answer = saveSchema.parse(await this.call('workspace', { revision: current.revision, snapshot, ...(base ? { base: base.after } : {}) }));
+    const answer = writtenSchema.parse(await this.call('workspace', writeForm(current.revision, snapshot, base?.after)));
     history.push(this.key(), { snapshot: current.snapshot, base: base?.before, from: current.revision, made: answer.revision });
     // A saved project may hold megabytes of samples: its bytes are never sent back by a write.
-    return { revision: answer.revision, hash: stateHash(answer.snapshot) };
+    return { revision: answer.revision, hash: stateHash(snapshot) };
   }
 
   async undo(): Promise<{ revision: number; hash: string; undoable: number }> {
     const current = await this.save('draft');
     const past = history.last(this.key(), current.revision);
     if (!past) throw new Error('Nothing to undo: this service has no write of yours that made the current revision (a review, another client or a restart came in between)');
-    const answer = saveSchema.parse(await this.call('workspace', { revision: current.revision, snapshot: past.snapshot, ...(past.base ? { base: past.base } : {}) }));
+    const answer = writtenSchema.parse(await this.call('workspace', writeForm(current.revision, past.snapshot, past.base)));
     history.pop(this.key(), answer.revision);
-    return { revision: answer.revision, hash: stateHash(answer.snapshot), undoable: history.depthOf(this.key()) };
+    return { revision: answer.revision, hash: stateHash(past.snapshot), undoable: history.depthOf(this.key()) };
   }
 }

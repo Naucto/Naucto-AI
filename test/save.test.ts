@@ -6,6 +6,7 @@ import { createServer, type RequestListener } from 'node:http';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { openState } from '@naucto/engine/headless';
+import { readWrite, sendState } from './backend.js';
 import { state } from './project.js';
 
 type Answer = Record<string, unknown>;
@@ -22,15 +23,14 @@ const backend = createServer(async (req, res) => {
   if (req.url === '/ai/mcp/connection') { res.end(JSON.stringify({ projectId: project, userId: project, name: 'Cave', expiresAt: null })); return; }
   if (req.method === 'GET' && req.url?.startsWith('/ai/mcp/workspace')) {
     const source = (new URL(req.url, 'http://x').searchParams.get('source') ?? 'draft') as 'draft' | 'base' | 'latest';
-    res.end(JSON.stringify({ source, revision: held.revision, snapshot: held[source], updatedAt: null }));
+    sendState(res, held[source], held.revision);
     return;
   }
-  const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(Buffer.from(chunk));
-  const body = JSON.parse(Buffer.concat(chunks).toString()) as { revision: number; snapshot: string; base?: string };
   assert.equal(req.url, '/ai/mcp/workspace');
+  const body = await readWrite(req);
   if (body.revision !== held.revision) { res.statusCode = 409; res.end(JSON.stringify({ message: 'AI save changed' })); return; }
-  held.draft = body.snapshot; if (body.base) held.base = body.base; held.revision++;
-  res.end(JSON.stringify({ source: 'draft', revision: held.revision, snapshot: held.draft, updatedAt: null }));
+  held.draft = body.draft; if (body.base) held.base = body.base; held.revision++;
+  res.end(JSON.stringify({ revision: held.revision, updatedAt: null }));
 });
 const server = createServer((req, res) => handler(req, res));
 const client = new Client({ name: 'save-test', version: '1' });

@@ -1,7 +1,7 @@
 # Shared engine dependency
 
 This archive is the Node distribution of `@naucto/engine` built from Frontend commit
-`df2b168b5305` on `NCTO-320-naucto-ai`.
+`c3e0291868cb` on `NCTO-320-naucto-ai`.
 Its manifest records the full source revision; npm's lockfile verifies archive integrity.
 
 To update, run `npm run docs:build` (the package carries the Lua reference) then
