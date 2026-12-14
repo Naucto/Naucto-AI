@@ -119,7 +119,7 @@ test('HTTP MCP: authenticated, paginated reads, no self-approval, no image gener
     assert.equal((await fetch(url, { method: 'POST', headers: { origin: 'https://evil.invalid', authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: '{}' })).status, 403);
     await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
     const { tools } = await client.listTools();
-    for (const name of ['read_project', 'read_code', 'save_project', 'read_save', 'compare_saves', 'merge_latest_save', 'write_code', 'read_net_permissions', 'write_net_permissions', 'search_code', 'edit_code', 'check_code', 'run_game', 'run_multiplayer', 'list_changes', 'undo_last_write', 'reset_draft', 'read_controls', 'write_controls', 'read_flags', 'write_flags', 'write_palette', 'create_sheet', 'update_sheet', 'remove_sheet', 'create_map', 'update_map', 'remove_map', 'read_sound_slot', 'remove_sound', 'search_engine_docs', 'read_engine_doc', 'design_sfx', 'convert_midi', 'render_sheet', 'render_map', 'read_sprite', 'draw_sprite', 'transform_sprite', 'compare_sprites', 'render_sound', 'bake_sample', 'transcribe_audio']) {
+    for (const name of ['read_project', 'read_code', 'save_project', 'read_save', 'compare_saves', 'merge_latest_save', 'write_code', 'read_net_permissions', 'write_net_permissions', 'search_code', 'edit_code', 'check_code', 'run_game', 'run_multiplayer', 'list_changes', 'undo_last_write', 'reset_draft', 'read_controls', 'write_controls', 'read_flags', 'write_flags', 'write_palette', 'create_sheet', 'update_sheet', 'remove_sheet', 'create_map', 'update_map', 'remove_map', 'read_sound_slot', 'remove_sound', 'search_engine_docs', 'read_engine_doc', 'read_design_guide', 'design_sfx', 'convert_midi', 'render_sheet', 'render_map', 'read_sprite', 'draw_sprite', 'transform_sprite', 'compare_sprites', 'render_sound', 'bake_sample', 'transcribe_audio']) {
       assert.ok(tools.some(tool => tool.name === name), name);
     }
     assert.ok(!tools.some(tool => /approve|apply|publish/.test(tool.name)));
@@ -130,6 +130,8 @@ test('HTTP MCP: authenticated, paginated reads, no self-approval, no image gener
     assert.equal(JSON.stringify(parsed).includes('0000000000'), false, 'the summary does not carry pixel data');
     const code = await client.callTool({ name: 'read_code', arguments: { fileId: 'main', fromLine: 2 } });
     assert.match((code.content as { text: string }[])[0]!.text, /"text":"print\(2\)"/);
+    const guide = (await client.callTool({ name: 'read_design_guide', arguments: {} })).content as { text: string }[];
+    assert.match(guide[0]!.text, /^# Making a Naucto game look and feel finished\n/, 'the guide reads as markdown, not as a JSON string');
     for (const gone of ['request_generation', 'get_generation', 'cancel_generation', 'read_catalog', 'place_section', 'resolve_level_roles', 'check_adjacency']) assert.ok(!tools.some(tool => tool.name === gone), `${gone} is gone`);
 
     type Block = { type: string; text?: string; data?: string; mimeType?: string };

@@ -226,7 +226,7 @@ service disconnects no one. Only a sign-in in progress has to be started again.
 
 ## Every tool
 
-59 tools. 👁️ reads or only computes, and changes nothing. ✏️ writes the assistant's draft.
+60 tools. 👁️ reads or only computes, and changes nothing. ✏️ writes the assistant's draft.
 
 ### 📁 Project and draft
 
@@ -262,7 +262,8 @@ service disconnects no one. Only a sign-in in progress has to be started again.
 | `run_multiplayer` | 👁️ | The same as 2 to 4 players in one session: each one's errors, prints and `net.state`, and where they differ |
 | `search_engine_docs` | 👁️ | Searches the Lua reference and guides of this engine version |
 | `read_engine_doc` | 👁️ | One function or guide, whole |
-| `get_game_template` | 👁️ | Lua helpers for movement, platforming and level progression |
+| `read_design_guide` | 👁️ | Principles that make a game look and feel finished, to pick from per game |
+| `get_game_template` | 👁️ | Lua helpers for movement, platforming, level progression and timing (timers, tweens, waits, shake) |
 
 ### 🎨 Art
 

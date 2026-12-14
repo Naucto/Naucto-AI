@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { runGame, runPlayers } from '../src/runner.js';
+import { templates } from '../src/templates.js';
 import { state } from './project.js';
 
 const run = (source: string, options: { frames?: number; seconds?: number } = {}) =>
@@ -59,4 +60,29 @@ test('gfx.sheet is the engine\'s, and its reference is here to be read', async (
     game.setFileText(game.files[0]!.id, 'print(gfx.sheet("foe"))');
   }), { frames: 1, held: [], draws: 0 });
   assert.deepEqual([error, lines[0]?.text], [null, '256']);
+});
+
+test('the timing template keeps time to the frame: timers, waits, tweens, input in a task and hitstop', async () => {
+  const game = `${templates.timing}
+local box, log, frozen = { x = 0, y = 0 }, {}, 0
+local function at(what) log[#log + 1] = what .. "@" .. math.floor(motion.time * 60 + 0.5) end
+function _init()
+  motion.after(0.5, function() at("after") end)
+  local n, tick = 0, nil
+  tick = motion.every(0.25, function() n = n + 1; at("every" .. n); if n == 2 then motion.cancel(tick) end end)
+  motion.tween(box, "x", 100, 1, "back", "out", function() at("replaced tween ended") end)
+  motion.after(0.1, function() motion.tween(box, "x", 50, 0.5, "quad", "in_out") end)
+  motion.go(function()
+    motion.wait(0.2) at("waited")
+    motion.wait_until(function() return input.pressed("a") end) at("pressed")
+    motion.hitstop(0.1) motion.shake(3, 0.2)
+    motion.wait_tween(motion.tween(box, "y", 10, 0.1, "bounce", "out")) at("y=" .. box.y)
+  end)
+  at("missing=" .. tostring(not pcall(motion.tween, box, "missing", 1, 1)))
+end
+function _update() if not motion.update() then frozen = frozen + 1 end end
+function _draw() if sys.frame() == 119 then print(table.concat(log, " ") .. " x=" .. box.x .. " frozen=" .. frozen) end end`;
+  const result = await runGame(state(edit => edit.setFileText(edit.files[0]!.id, game)), { frames: 120, held: [{ action: 'a', from: 60, to: 61 }], draws: 0 });
+  assert.equal(result.error, null);
+  assert.equal(result.console.at(-1)?.text, 'missing=true@0 waited@13 every1@15 after@30 every2@30 pressed@60 y=10@66 x=50.0 frozen=6');
 });
