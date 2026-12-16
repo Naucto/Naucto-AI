@@ -4,18 +4,23 @@ services:
     build: .
     restart: unless-stopped
     environment:
+      # The port the server listens on, which the health check reads too.
+      PORT: ${PORT:-3100}
       NAUCTO_MCP_PUBLIC_URL: ${NAUCTO_MCP_PUBLIC_URL:-}
       NAUCTO_BACKEND_URL: ${NAUCTO_BACKEND_URL:-http://backend:3000}
       # The Host headers answered. Behind a proxy that forwards as localhost (a preview), the default
       # fits; a public deployment sets its exact host:port.
-      NAUCTO_MCP_HOSTS: ${NAUCTO_MCP_HOSTS:-localhost:3100,127.0.0.1:3100}
+      NAUCTO_MCP_HOSTS: ${NAUCTO_MCP_HOSTS:-localhost:${PORT:-3100},127.0.0.1:${PORT:-3100}}
     # Games are run in processes of their own, stopped past 384 MB each, two at a time.
     mem_limit: 1536m
     ports:
-      - "127.0.0.1:3100:3100"
+      - "127.0.0.1:${PORT:-3100}:${PORT:-3100}"
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+process.env.PORT+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
+      # Checked every 2 s while starting, so a deployment waiting for healthy is not held 30 s.
+      start_period: 30s
+      start_interval: 2s
 
 # Beside a Backend started from its own compose, join its network so http://backend:3000 resolves:
 #   docker compose -f docker-compose.yml -f docker-compose.backend.yml up
