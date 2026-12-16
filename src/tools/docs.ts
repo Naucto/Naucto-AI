@@ -1,5 +1,6 @@
 import { DOCS } from '@naucto/engine/docs';
 import { z } from 'zod';
+import { DESIGN_GUIDE } from '../design-guide.js';
 import { templates } from '../templates.js';
 import { READ, type Register, text } from './shared.js';
 
@@ -40,8 +41,13 @@ export const docTools: Register = server => {
     return text(found);
   });
 
+  server.registerTool('read_design_guide', {
+    description: 'How to make a game look and feel finished: sprites, colour, motion, input feedback, menus, juice, sound, performance. Principles to pick from to fit the game, not a style to copy. Read it before building a game or polishing one.',
+    inputSchema: {}, annotations: READ,
+  }, async () => ({ content: [{ type: 'text' as const, text: DESIGN_GUIDE }] }));
+
   server.registerTool('get_game_template', {
-    description: 'Optional Lua helpers: top-down movement, platformer physics matching validate_platformer, and level progression over named maps. Lua templates to write into your AI draft.',
-    inputSchema: { profile: z.enum(['top-down', 'platformer', 'levels']) }, annotations: READ,
+    description: 'Optional Lua helpers: top-down movement, platformer physics matching validate_platformer, level progression over named maps, and timing (timers, waits, tweens with easing, coroutine tasks, shake, hitstop). Lua templates to write into your AI draft; read_design_guide explains when each timing tool helps.',
+    inputSchema: { profile: z.enum(['top-down', 'platformer', 'levels', 'timing']) }, annotations: READ,
   }, async ({ profile }) => text({ profile, code: templates[profile] }));
 };
