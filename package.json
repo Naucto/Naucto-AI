@@ -15,7 +15,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",
-    "@naucto/engine": "file:vendor/naucto-engine-0.1.0-node.c3e0291868cb.tgz",
+    "@naucto/engine": "file:vendor/naucto-engine-0.1.0-node.6b96b1767860.tgz",
     "express": "^5.2.1",
     "zod": "^3.25.76"
   },
