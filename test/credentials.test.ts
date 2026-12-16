@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { sendState } from './backend.js';
 
 /**
  * The endpoint lends the server's own key to a request that carried no credential. That is only
@@ -31,7 +32,7 @@ test('credentials: a client token is used, a stranger gets nothing, and the own 
     borrows.push(String(req.headers.authorization));
     res.setHeader('content-type', 'application/json');
     if (req.url === '/ai/mcp/connection') res.end(JSON.stringify({ projectId: '00000000-0000-4000-8000-000000000007', userId: '00000000-0000-4000-8000-000000000001', name: 'Solo', expiresAt: null }));
-    else if (req.url === '/ai/mcp/workspace?source=draft') res.end(JSON.stringify({ source: 'draft', revision: 1, snapshot: saved, updatedAt: null }));
+    else if (req.url === '/ai/mcp/workspace?source=draft') sendState(res, saved, 1);
     else { res.statusCode = 404; res.end('{}'); }
   }).listen(0, '127.0.0.1');
   await once(backend, 'listening');

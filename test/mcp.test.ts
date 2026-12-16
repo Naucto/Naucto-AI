@@ -6,6 +6,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { decodePng } from './png.js';
 import { state } from './project.js';
+import { sendState } from './backend.js';
 
 /**
  * What the first test's stub and server left behind, so a later test can drive the same module
@@ -86,7 +87,7 @@ test('HTTP MCP: authenticated, paginated reads, no self-approval, no image gener
         res.end(JSON.stringify({ projectId: scope, userId: OWNER, name: scope === MOON ? 'Moon' : 'Tower', expiresAt: null }));
       } else if (req.url === '/ai/mcp/workspace?source=draft') {
         scopes.push(scope);
-        res.end(JSON.stringify({ source: 'draft', revision: 1, snapshot: saved, updatedAt: null }));
+        sendState(res, saved, 1);
       } else { res.statusCode = 404; res.end('{}'); }
       return;
     }
@@ -96,7 +97,7 @@ test('HTTP MCP: authenticated, paginated reads, no self-approval, no image gener
       // One project, so nothing is asked to choose and no header is ever sent.
       res.end(JSON.stringify([{ projectId: SOLO, name: 'Solo', draftUpdatedAt: new Date(0).toISOString() }]));
     }
-    else if (req.url === '/ai/mcp/workspace?source=draft') res.end(JSON.stringify({ source: 'draft', revision: 1, snapshot: saved, updatedAt: null }));
+    else if (req.url === '/ai/mcp/workspace?source=draft') sendState(res, saved, 1);
     else { res.statusCode = 404; res.end('{}'); }
   }).listen(0, '127.0.0.1');
   await once(backend, 'listening');

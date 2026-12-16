@@ -358,7 +358,7 @@ flowchart TB
     T[Tools, pictures, sign-in]
   end
   subgraph Backend
-    R["/ai routes"] --> DB[(PostgreSQL<br/>base and draft)]
+    R["/ai routes"] --> S3[(Bucket<br/>base and draft, as files)]
   end
   ENG --> ED
   ENG -- packed in vendor/ --> T

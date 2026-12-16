@@ -9,7 +9,7 @@ const LISTED = 100;
 
 /** Opens several states at once and closes them all. */
 function withGames<T>(states: string[], use: (...games: EditableGame[]) => T): T {
-  const opened = states.map(openState);
+  const opened = states.map(state => openState(state));
   try { return use(...opened.map(open => open.game)); } finally { for (const open of opened) open.close(); }
 }
 const listing = (items: ChangeItem[], before: EditableGame, after: EditableGame, offset = 0) => ({

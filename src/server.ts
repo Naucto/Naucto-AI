@@ -196,18 +196,27 @@ async function serve(
     if (mustChoose && !asProject && !unscoped.has(path)) {
       throw new Error(`${chooseReason} Call list_projects, then use_project with one of the ids, before reading or changing anything.`);
     }
-    const headers: Record<string, string> = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+    // A game document travels as a file, both ways: the Backend keeps it as a blob it never reads.
+    const form = body instanceof FormData;
+    const headers: Record<string, string> = { authorization: `Bearer ${token}`, ...(form || body === undefined ? {} : { 'content-type': 'application/json' }) };
     if (asProject) headers['x-naucto-project'] = asProject;
     const result = await fetch(new URL(`/ai/mcp/${path}`, backend), {
       method: body === undefined ? 'GET' : 'POST',
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : form ? body : JSON.stringify(body),
       signal: AbortSignal.timeout(15000),
       redirect: 'error',
     });
     if (!result.ok) {
       const detail = await result.json().catch(() => ({})) as { message?: unknown };
       throw new Error(`Naucto refused the request (${result.status}): ${typeof detail.message === 'string' ? detail.message : 'no detail'}`);
+    }
+    if (result.headers.get('content-type')?.includes('application/octet-stream')) {
+      return {
+        revision: Number(result.headers.get('x-naucto-revision')),
+        updatedAt: result.headers.get('x-naucto-updated-at'),
+        snapshot: Buffer.from(await result.arrayBuffer()).toString('base64'),
+      };
     }
     return result.json();
   };
