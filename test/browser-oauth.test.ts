@@ -35,14 +35,13 @@ async function stubBackend(t: test.TestContext) {
   return { state, url: await serve(backend, t) };
 }
 
-async function start(t: test.TestContext) {
+async function start(t: test.TestContext, redirect = 'http://127.0.0.1:12345/callback') {
   const backend = await stubBackend(t);
   const resource = new URL('https://mcp.test/mcp');
   const app = express();
   const oauth = browserOAuth(resource, backend.url);
   app.use(oauth.router);
   const root = await serve(app, t);
-  const redirect = 'http://127.0.0.1:12345/callback';
   const registration = await fetch(new URL('/register', root), {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ redirect_uris: [redirect], token_endpoint_auth_method: 'none' }),
@@ -137,4 +136,92 @@ test('a restart of the server disconnects no one, and an identifier is never tru
   for (const id of [forged, 'nope']) assert.equal((await refresh(id)).status, 400);
   const authorize = await fetch(new URL(`/authorize?${new URLSearchParams({ client_id: forged, redirect_uri: 'https://evil.test/callback', response_type: 'code', code_challenge: 'x'.repeat(43), code_challenge_method: 'S256' })}`, root), { redirect: 'manual' });
   assert.equal(authorize.status, 400, 'a forged identifier redirects nowhere');
+});
+
+test('hosted clients (Claude, ChatGPT, Antigravity) register with their own callback page and earn a token there', async t => {
+  for (const redirect of ['https://claude.ai/api/mcp/auth_callback', 'https://claude.com/api/mcp/auth_callback',
+    'https://chatgpt.com/connector_platform_oauth_redirect', 'https://chatgpt.com/connector/oauth/abc_123',
+    'https://antigravity.google/oauth-callback', 'https://antigravity.google.com/oauth/callback']) {
+    const { root, backend, client_id, verifier, resource, returning } = await start(t, redirect);
+    backend.state.decision = 'approved';
+    const location = new URL((await returning()).headers.get('location')!);
+    assert.equal(location.origin + location.pathname, redirect);
+    assert.equal(location.searchParams.get('iss'), 'https://mcp.test/', 'RFC 9207');
+    const earned = await fetch(new URL('/token', root), {
+      method: 'POST', body: new URLSearchParams({
+        client_id, redirect_uri: redirect, grant_type: 'authorization_code', resource: resource.href,
+        code: location.searchParams.get('code')!, code_verifier: verifier,
+      }),
+    });
+    assert.equal(earned.status, 200);
+    assert.equal((await earned.json()).refresh_token, 'fake-refresh');
+  }
+});
+
+test('any other HTTPS callback is refused at registration, and the metadata is at the root too', async t => {
+  const { root, resource } = await start(t);
+  for (const uri of ['https://evil.test/oauth-callback', 'https://antigravity.google/oauth-callback/x',
+    'http://antigravity.google/oauth-callback', 'https://chatgpt.com/connector/oauth/a/../../evil', 'https://claude.ai.evil.test/api/mcp/auth_callback']) {
+    const registration = await fetch(new URL('/register', root), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ redirect_uris: [uri], token_endpoint_auth_method: 'none' }),
+    });
+    assert.equal(registration.status, 400, uri);
+    assert.equal((await registration.json()).error, 'invalid_client_metadata');
+  }
+  const [suffixed, bare] = await Promise.all(['/.well-known/oauth-protected-resource/mcp', '/.well-known/oauth-protected-resource']
+    .map(async path => (await fetch(new URL(path, root))).json()));
+  assert.equal(bare.resource, resource.href);
+  assert.deepEqual(bare.authorization_servers, suffixed.authorization_servers);
+});
+
+test('a client asking for a secret is registered as public, and the metadata says what is supported', async t => {
+  const { root } = await start(t);
+  const registration = await fetch(new URL('/register', root), {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ redirect_uris: ['https://claude.ai/api/mcp/auth_callback'], token_endpoint_auth_method: 'client_secret_post' }),
+  });
+  assert.equal(registration.status, 201);
+  const client = await registration.json();
+  assert.equal(client.token_endpoint_auth_method, 'none');
+  assert.equal(client.client_secret, undefined);
+  const metadata = await (await fetch(new URL('/.well-known/oauth-authorization-server', root))).json();
+  assert.deepEqual(metadata.token_endpoint_auth_methods_supported, ['none']);
+  assert.equal(metadata.client_id_metadata_document_supported, true);
+  assert.equal(metadata.authorization_response_iss_parameter_supported, true);
+  assert.equal(metadata.issuer, 'https://mcp.test/');
+  assert(metadata.registration_endpoint);
+});
+
+test('a metadata document client_id is fetched only from known hosts and must list allowed callbacks', async t => {
+  const { root, resource } = await start(t);
+  const real = globalThis.fetch;
+  const served: Record<string, object> = {
+    'https://chatgpt.com/oauth/client.json': { client_id: 'https://chatgpt.com/oauth/client.json', client_name: 'ChatGPT',
+      redirect_uris: ['https://chatgpt.com/connector_platform_oauth_redirect'] },
+    'https://chatgpt.com/oauth/bad.json': { client_id: 'https://chatgpt.com/oauth/bad.json', redirect_uris: ['https://evil.test/cb'] },
+    'https://chatgpt.com/oauth/lies.json': { client_id: 'https://chatgpt.com/oauth/client.json', redirect_uris: ['https://chatgpt.com/connector_platform_oauth_redirect'] },
+  };
+  const asked: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url.startsWith('https://') && !url.startsWith('https://mcp.test')) {
+      asked.push(url);
+      return served[url] ? new Response(JSON.stringify(served[url])) : new Response('nope', { status: 404 });
+    }
+    return real(input, init);
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = real; });
+  const authorize = (client_id: string, redirect_uri: string) => real(new URL(`/authorize?${new URLSearchParams({
+    client_id, redirect_uri, response_type: 'code', code_challenge: 'x'.repeat(43), code_challenge_method: 'S256', resource: resource.href,
+  })}`, root), { redirect: 'manual' });
+  const good = await authorize('https://chatgpt.com/oauth/client.json', 'https://chatgpt.com/connector_platform_oauth_redirect');
+  assert.equal(good.status, 302);
+  assert.equal(good.headers.get('location'), 'https://frontend.test/assistant/connect?code=TEST-CODE');
+  for (const [id, uri] of <[string, string][]>[['https://chatgpt.com/oauth/bad.json', 'https://evil.test/cb'],
+    ['https://chatgpt.com/oauth/lies.json', 'https://chatgpt.com/connector_platform_oauth_redirect'],
+    ['https://evil.test/client.json', 'https://chatgpt.com/connector_platform_oauth_redirect']]) {
+    assert.equal((await authorize(id, uri)).status, 400, id);
+  }
+  assert(!asked.includes('https://evil.test/client.json'), 'unknown hosts are never fetched');
 });
