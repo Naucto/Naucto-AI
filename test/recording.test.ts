@@ -43,8 +43,9 @@ test('GIFs use per-frame offsets, transparent index zero and exact cumulative ti
   const cells = [3, 5, 7].map((duration, dx) => ({ grid: { width: 2, height: 1, pixels: [0, 1] }, dx, dy: 0, duration }));
   const gif = await animateCells(cells, ['#000000', '#ff1600'], 4);
   assert.deepEqual([gif.width, gif.height], [16, 4]);
-  const frames = execFileSync('ffprobe', ['-v', 'error', '-i', 'pipe:0', '-show_entries', 'frame=pkt_duration_time', '-of', 'csv=p=0'], { input: gif.bytes, encoding: 'utf8' });
-  assert.deepEqual(frames.trim().split('\n').map(Number), [0.05, 0.08, 0.12]);
+  // Each GIF packet carries its display duration, including the final frame's delay.
+  const durations = execFileSync('ffprobe', ['-v', 'error', '-i', 'pipe:0', '-show_entries', 'packet=duration_time', '-of', 'csv=p=0'], { input: gif.bytes, encoding: 'utf8' });
+  assert.deepEqual(durations.trim().split('\n').map(Number), [0.05, 0.08, 0.12]);
   const rgba = execFileSync('ffmpeg', ['-v', 'error', '-i', 'pipe:0', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-'], { input: gif.bytes });
   assert.equal(rgba.length, 3 * 16 * 4 * 4);
   for (let frame = 0; frame < 3; frame++) {

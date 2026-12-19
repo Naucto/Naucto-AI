@@ -18,10 +18,14 @@ jobs:
           node-version: 22
       # From the lockfile and nothing cached: a vendored engine that does not match it fails here.
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: npx playwright-core install --with-deps chromium
       - run: sudo apt-get install -y ffmpeg
       - run: npm run typecheck
-      - run: npm test
+      # Use the runner's installed Chrome so Ubuntu can apply its sandbox profile.
+      - name: Test with sandboxed Chrome
+        run: |
+          chrome=$(command -v google-chrome)
+          "$chrome" --version
+          NAUCTO_CHROMIUM="$chrome" npm test
 
   docker:
     runs-on: ubuntu-latest
