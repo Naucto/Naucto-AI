@@ -12,4 +12,5 @@ ENV HOST=0.0.0.0
 ENV PORT=3100
 USER node
 EXPOSE 3100
-CMD ["npm", "start"]
+# Let Node handle SIGTERM directly and drain active requests during a redeploy.
+CMD ["node", "--import", "tsx", "src/server.ts"]

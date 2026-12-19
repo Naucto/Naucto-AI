@@ -406,8 +406,21 @@ sequenceDiagram
   S-->>C: one-time code, exchanged for the tokens
 ```
 
-A client registration is its own identifier and refresh tokens are the Backend's, so a restart of the
-service disconnects no one. Only a sign-in in progress has to be started again.
+Existing clients keep their registrations and refresh tokens across restarts. On SIGTERM or
+SIGINT the container stops accepting requests and allows up to eight seconds for active responses
+to finish. A restart clears in-memory previews, debug sessions and background jobs. Restart any
+sign-in that was in progress.
+
+For OAuth rate limits, a server with `NAUCTO_MCP_PUBLIC_URL` trusts one reverse proxy by default.
+Use this setting only when all traffic arrives through that proxy and it sets or appends the
+client address in `X-Forwarded-For`. Set `NAUCTO_TRUST_PROXY=0` for direct access. Set a higher
+count only when every path to the service passes through that many trusted proxies. Keep the
+service port private behind the proxy.
+
+Malformed JSON receives HTTP 400 with a JSON-RPC parse error on `/mcp` or an OAuth error on
+`/register`. Use the response's `X-Request-Id` to find the matching `request_body_rejected`
+log entry. It includes the endpoint, failure type, status and available byte counts. The parser
+omits request bodies, credentials, query strings and stack traces from these diagnostics.
 
 <details>
 <summary><b>Docker, tokens and other details</b></summary>
@@ -429,6 +442,7 @@ service disconnects no one. Only a sign-in in progress has to be started again.
 | `NAUCTO_BACKEND_URL` | The Naucto Backend (`http://localhost:3000`) |
 | `NAUCTO_MCP_PUBLIC_URL` | The public HTTPS URL of `/mcp`; turns browser sign-in on |
 | `NAUCTO_MCP_HOSTS` | The exact `Host` headers answered |
+| `NAUCTO_TRUST_PROXY` | Trusted proxy hops for sign-in rate limits (default 1 with `NAUCTO_MCP_PUBLIC_URL`, otherwise 0) |
 | `NAUCTO_CHROMIUM` | Optional path to Chromium for visual runs |
 | `NAUCTO_PROJECT` | The game this machine's connection starts on |
 | `NAUCTO_CREDENTIALS` | Where `npm run login` keeps its tokens |

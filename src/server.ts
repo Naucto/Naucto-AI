@@ -4,8 +4,11 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import express from 'express';
 import { z } from 'zod';
+import { cancelBatches } from './batches.js';
 import { browserOAuth } from './browser-oauth.js';
 import { readTokens, TokenSource } from './credentials.js';
+import { closeDebugSessions } from './debug.js';
+import { requestBodyError, trustedProxyHops } from './http.js';
 import { mediaResources } from './media.js';
 import { simulationTools } from './tools/simulation.js';
 import { ProjectSession } from './session.js';
@@ -113,17 +116,20 @@ const forget = (token: string, session: string): void => {
 
 export const app = express();
 const publicMcpUrl = process.env.NAUCTO_MCP_PUBLIC_URL;
+app.set('trust proxy', trustedProxyHops(process.env.NAUCTO_TRUST_PROXY, !!publicMcpUrl));
 const oauth = publicMcpUrl ? browserOAuth(new URL(publicMcpUrl), backend) : null;
 if (oauth) app.use(oauth.router);
-// Recordings for transcribe_audio arrive base64-encoded.
-app.use(express.json({ limit: '24mb' }));
 
-app.post('/mcp', async (req, res) => {
+// Only MCP needs the larger body limit for base64 audio. Check the host before buffering it.
+const parseMcpBody = express.json({ limit: '24mb' });
+app.post('/mcp', (req, res, next) => {
   // Browsers never talk to this endpoint; refusing an Origin closes DNS-rebinding and CSRF routes.
   if (!hosts.has(req.headers.host ?? '') || req.headers.origin) {
     res.status(403).json({ error: 'Host/origin not allowed' });
     return;
   }
+  next();
+}, parseMcpBody, async (req, res) => {
   const hint = typeof req.headers['x-naucto-project'] === 'string' ? req.headers['x-naucto-project'] : '';
   // The MCP session this request belongs to: one conversation is many requests sharing one id, and
   // two conversations on one credential are told apart by it. A client that sends none is treated as
@@ -326,8 +332,28 @@ async function serve(
   }
 }
 
+// Handles both the SDK's OAuth parsers and our MCP parser.
+app.use(requestBodyError);
 app.get('/healthz', (_req, res) => { res.json({ ok: true }); });
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  app.listen(Number(process.env.PORT ?? 3100), process.env.HOST ?? '127.0.0.1');
+  const server = app.listen(Number(process.env.PORT ?? 3100), bind);
+  let stopping = false;
+  const shutdown = () => {
+    if (stopping) return;
+    stopping = true;
+    // Finish active HTTP responses before releasing the workers they may still be using.
+    server.close(() => {
+      cancelBatches();
+      closeDebugSessions();
+    });
+    // Leave time for the container init to reap child processes before Docker stops it.
+    setTimeout(() => {
+      console.warn('Shutdown timed out after 8 seconds');
+      server.closeAllConnections();
+      process.exit(1);
+    }, 8000).unref();
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 }

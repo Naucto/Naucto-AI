@@ -48,3 +48,7 @@ jobs:
             const run = await captureGame(open.save(), { frames: 2, held: [], capture: { frames: [2], layout: 'grid', scale: 1 } });
             if (run.error || run.shots.length !== 1) throw new Error('No screenshot');
           "
+      - name: Stop the MCP gracefully on SIGTERM
+        run: |
+          docker stop --timeout 10 ai
+          test "$(docker inspect --format '{{.State.ExitCode}}' ai)" = 0

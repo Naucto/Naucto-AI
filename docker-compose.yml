@@ -14,6 +14,7 @@ services:
       # The Host headers answered. Behind a proxy that forwards as localhost (a preview), the default
       # fits; a public deployment sets its exact host:port.
       NAUCTO_MCP_HOSTS: ${NAUCTO_MCP_HOSTS:-localhost:${PORT:-3100},127.0.0.1:${PORT:-3100}}
+      NAUCTO_TRUST_PROXY: ${NAUCTO_TRUST_PROXY:-}
     # Two active games share this limit with the service, Chromium and FFmpeg.
     mem_limit: 1536m
     ports:

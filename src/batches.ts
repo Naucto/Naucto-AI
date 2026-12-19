@@ -47,14 +47,22 @@ export function startBatch(scope: string, revision: number, snapshot: string, re
   return readBatch(scope, revision, id);
 }
 
-export function readBatch(scope: string, revision: number, jobId: string, cancel = false) {
+export function cancelBatches() {
+  for (const job of jobs.values()) {
+    if (job.status === 'running') cancel(job);
+  }
+}
+
+function cancel(job: Job) {
+  job.status = 'cancelled';
+  job.controller.abort(new Error('Batch cancelled'));
+}
+
+export function readBatch(scope: string, revision: number, jobId: string, requestedCancel = false) {
   const job = jobs.get(jobId);
   if (!job || job.scope !== scope) throw new Error('Simulation job unavailable or expired');
   const stale = job.revision !== revision;
-  if (job.status === 'running' && (cancel || stale)) {
-    job.status = 'cancelled';
-    job.controller.abort(new Error('Batch cancelled'));
-  }
+  if (job.status === 'running' && (requestedCancel || stale)) cancel(job);
   if (stale) throw new Error('Simulation job is stale. Start a new batch for this draft.');
   return { report: { jobId, revision, status: job.status, total: job.total, ...job.progress, ...job.summary, error: job.error }, link: job.link };
 }

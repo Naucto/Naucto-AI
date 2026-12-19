@@ -31,6 +31,10 @@ function close(id: string, current: Debugger) {
   sessions.delete(id);
 }
 
+export function closeDebugSessions() {
+  for (const [id, session] of sessions) close(id, session);
+}
+
 export const debugActions = ['start', 'step', 'checkpoint', 'rewind', 'watch', 'capture', 'stop'] as const;
 interface Command extends Scenario {
   action: typeof debugActions[number]; sessionId?: string; frames: number; held: HeldAction[];
