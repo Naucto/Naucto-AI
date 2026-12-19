@@ -17,7 +17,7 @@ const FORBIDDEN: [RegExp, string][] = [
 ];
 
 test('nothing here knows how a save is made', () => {
-  const files = readdirSync(new URL('../src', import.meta.url), { recursive: true, encoding: 'utf8' }).filter(name => /\.(ts|mjs)$/.test(name));
+  const files = readdirSync(new URL('../src', import.meta.url), { recursive: true, encoding: 'utf8' }).filter(name => /\.(ts|mjs|js)$/.test(name));
   assert.ok(files.length > 15);
   for (const name of files) {
     const source = readFileSync(new URL(`../src/${name}`, import.meta.url), 'utf8');

@@ -1,9 +1,10 @@
 import { type ChangeItem, computeChanges, DIFF_EDITORS, type EditableGame, mergeThreeWay, openState, readNetRules, SpritesRenumberedError } from '@naucto/engine/headless';
 import { z } from 'zod';
 import { describe } from '../describe.js';
-import { saveSource, stateHash } from '../session.js';
+import { analyzeProject } from '../analysis.js';
+import { saveSource, sha, stateHash } from '../session.js';
 import { applyOperations, saveProjectSchema } from '../operations.js';
-import { fileOf, READ, type Register, text, UNTRUSTED } from './shared.js';
+import { type Detail, detail, fileOf, READ, type Register, text, UNTRUSTED } from './shared.js';
 
 const LISTED = 100;
 
@@ -12,60 +13,95 @@ function withGames<T>(states: string[], use: (...games: EditableGame[]) => T): T
   const opened = states.map(state => openState(state));
   try { return use(...opened.map(open => open.game)); } finally { for (const open of opened) open.close(); }
 }
-const listing = (items: ChangeItem[], before: EditableGame, after: EditableGame, offset = 0) => ({
-  total: items.length,
-  changes: items.slice(offset, offset + LISTED).map(item => describe(item, before, after)),
-  ...(items.length > offset + LISTED ? { nextOffset: offset + LISTED } : {}),
-});
+function listing(items: ChangeItem[], before: EditableGame, after: EditableGame, mode: Detail, offset = 0) {
+  if (mode === 'summary') {
+    // The engine already groups changes by file, sheet, map, sound or network path.
+    const editors = new Map<string, number>(), containers = new Map<string, number>();
+    for (const { editor, container } of items) {
+      editors.set(editor, (editors.get(editor) ?? 0) + 1);
+      containers.set(container, (containers.get(container) ?? 0) + 1);
+    }
+    const end = offset + 20;
+    return {
+      total: items.length, byEditor: Object.fromEntries(editors), byContainer: Object.fromEntries([...containers].slice(offset, end)),
+      ...(containers.size > end ? { nextOffset: end } : {}),
+    };
+  }
+  return {
+    total: items.length,
+    changes: items.slice(offset, offset + LISTED).map(item => describe(item, before, after)),
+    ...(items.length > offset + LISTED ? { nextOffset: offset + LISTED } : {}),
+  };
+}
 
 export const projectTools: Register = (server, session) => {
   server.registerTool('read_project', {
-    description: `Summary of the selected save (AI draft by default), its revision and hash. Use the other read_* tools for contents. ${UNTRUSTED}`,
-    inputSchema: { source: saveSource.default('draft') },
+    description: `Inventory of the selected save (AI draft by default), revision and hash. Summary gives counts. Set analyze=true for missing and duplicate assets, dependencies, sheet usage, unused candidates and nested drawing loops. ${UNTRUSTED}`,
+    inputSchema: { source: saveSource.default('draft'), detail, analyze: z.boolean().default(false) },
     annotations: READ,
-  }, async ({ source }) => session.read(source, (game, save) => text({
-    snapshotHash: stateHash(save.snapshot), revision: save.revision, source,
-    palette: game.palette,
-    code: game.files.map(f => ({ id: f.id, name: f.name, lines: f.text.toString().split('\n').length, characters: f.text.length })),
-    sheets: game.sheets.map(s => ({ id: s.id, name: s.name, width: s.width, height: s.height, firstSprite: s.base })),
-    maps: game.maps.map((m, i) => ({ id: m.id, name: m.name, width: m.width, height: m.height, luaIndex: i + 1, placedTiles: m.tiles.filter(Boolean).length })),
-    controls: game.actions.map(action => action.name),
-    instruments: [...game.getInstruments().keys()],
-    patterns: [...game.getPatterns().keys()],
-    songs: Object.fromEntries([...game.getSongs()].map(([slot, song]) => [slot, song.name])),
-    sfx: Object.fromEntries([...game.getSfx()].map(([slot, sfx]) => [slot, sfx.name])),
-    samples: [...game.getSamples().keys()],
-    netPermissions: readNetRules(game.netPermissions).declared.size,
-  })));
+  }, async ({ source, detail, analyze }) => session.read(source, (game, save) => {
+    const metadata = { snapshotHash: stateHash(save.snapshot), revision: save.revision, source };
+    const netPermissions = readNetRules(game.netPermissions).declared.size;
+    const analysis = analyze ? { analysis: analyzeProject(game) } : {};
+    if (detail === 'summary') return text({
+      ...metadata, netPermissions,
+      counts: {
+        code: game.files.length, sheets: game.sheets.length, maps: game.maps.length, controls: game.actions.length,
+        instruments: game.getInstruments().size, patterns: game.getPatterns().size, songs: game.getSongs().size,
+        sfx: game.getSfx().size, samples: game.getSamples().size,
+      }, ...analysis,
+    });
+    return text({
+      ...metadata,
+      palette: game.palette,
+      code: game.files.map(f => ({ id: f.id, name: f.name, lines: f.text.toString().split('\n').length, characters: f.text.length })),
+      sheets: game.sheets.map(s => ({ id: s.id, name: s.name, width: s.width, height: s.height, firstSprite: s.base })),
+      maps: game.maps.map((m, i) => ({ id: m.id, name: m.name, width: m.width, height: m.height, luaIndex: i + 1, placedTiles: m.tiles.filter(Boolean).length })),
+      controls: game.actions.map(action => action.name),
+      instruments: [...game.getInstruments().keys()],
+      patterns: [...game.getPatterns().keys()],
+      songs: Object.fromEntries([...game.getSongs()].map(([slot, song]) => [slot, song.name])),
+      sfx: Object.fromEntries([...game.getSfx()].map(([slot, sfx]) => [slot, sfx.name])),
+      samples: [...game.getSamples().keys()],
+      netPermissions, ...analysis,
+    });
+  }));
 
   server.registerTool('read_save', {
-    description: `Read the full native save (base64) and revision. draft is the AI's isolated working copy; base is the common ancestor; latest is the last user save. Large: the read_* tools are what to use for contents. ${UNTRUSTED}`,
-    inputSchema: { source: saveSource.default('draft') }, annotations: READ,
-  }, async ({ source }) => text(await session.save(source)));
+    description: `Native save (base64) and revision. Summary replaces the save with its size and hash. draft is the AI's working copy, base the common ancestor, latest the last user save. ${UNTRUSTED}`,
+    inputSchema: { source: saveSource.default('draft'), detail }, annotations: READ,
+  }, async ({ source, detail }) => {
+    const save = await session.save(source);
+    if (detail === 'normal') return text(save);
+    const { snapshot, ...metadata } = save;
+    const bytes = Buffer.from(snapshot, 'base64');
+    return text({ ...metadata, bytes: bytes.length, snapshotHash: sha(bytes) });
+  });
 
   server.registerTool('list_changes', {
-    description: `What your draft changes, change by change, exactly as the person reviewing it will see it in the editor's Diff. against: "base" (default) is what you started from, "latest" the user's last save. Check it before telling anyone what you did. ${UNTRUSTED}`,
-    inputSchema: { against: z.enum(['base', 'latest']).default('base'), editor: z.enum(DIFF_EDITORS as unknown as [string, ...string[]]).optional(), offset: z.number().int().min(0).default(0) },
+    description: `Draft changes as the editor's Diff lists them. Summary counts by editor and container (20 containers per page). Compare against "base" (default) or "latest" (user save). Check before reporting changes. ${UNTRUSTED}`,
+    inputSchema: { against: z.enum(['base', 'latest']).default('base'), editor: z.enum(DIFF_EDITORS as unknown as [string, ...string[]]).optional(), offset: z.number().int().min(0).default(0), detail },
     annotations: READ,
-  }, async ({ against, editor, offset }) => {
+  }, async ({ against, editor, offset, detail }) => {
     const [from, draft] = await session.saves(against, 'draft');
     return text(withGames([from.snapshot, draft.snapshot], (before, after) => ({
       revision: draft.revision, against,
-      ...listing(computeChanges(before!, after!).filter(item => !editor || item.editor === editor), before!, after!, offset),
+      ...listing(computeChanges(before!, after!).filter(item => !editor || item.editor === editor), before!, after!, detail, offset),
     })));
   });
 
   server.registerTool('compare_saves', {
-    description: `What you and the user each changed since your draft started, and the conflicts a merge would ask about. Writes nothing. ${UNTRUSTED}`, annotations: READ,
-  }, async () => {
+    description: `What you and the user each changed and the conflicts a merge would ask about. Summary counts changes and conflicts. Writes nothing. ${UNTRUSTED}`,
+    inputSchema: { detail }, annotations: READ,
+  }, async ({ detail }) => {
     const [base, draft, latest] = await session.saves('base', 'draft', 'latest');
     const sides = withGames([base.snapshot, draft.snapshot, latest.snapshot], (b, d, l) => ({
-      yours: listing(computeChanges(b!, d!), b!, d!), theirs: listing(computeChanges(b!, l!), b!, l!),
+      yours: listing(computeChanges(b!, d!), b!, d!, detail), theirs: listing(computeChanges(b!, l!), b!, l!, detail),
     }));
-    let merge: { mergeable: boolean; conflicts?: unknown[]; reason?: string };
+    let merge: { mergeable: boolean; conflicts?: unknown[]; conflictCount?: number; reason?: string };
     try {
       const { conflicts } = mergeThreeWay({ base: base.snapshot, draft: draft.snapshot, latest: latest.snapshot });
-      merge = { mergeable: true, conflicts };
+      merge = detail === 'summary' ? { mergeable: true, conflictCount: conflicts.length } : { mergeable: true, conflicts };
     } catch (error) {
       if (!(error instanceof SpritesRenumberedError)) throw error;
       merge = { mergeable: false, reason: `${error.message}. Start again from the user's save with reset_draft.` };
@@ -100,11 +136,13 @@ export const projectTools: Register = (server, session) => {
   }, async () => text(await session.undo()));
 
   server.registerTool('save_project', {
-    description: 'Save a batch of checked edits (code, pixels, tiles: each names what it expects to find, and the batch is refused whole on the first mismatch) or a full native base64 snapshot to the isolated AI draft. draw_sprite and transform_sprite return pixels operations for it. Give the current revision. For anything else use the write_* tools.',
+    description: 'Write the AI draft at the given revision. Supply exactly one of patches (up to 32 preview IDs), operations (checked code, pixels or tiles), or snapshot (native base64). All or none. Preview again if an ID expired or the draft changed.',
     inputSchema: saveProjectSchema.shape,
-  }, async ({ revision, snapshot, operations }) => {
-    if ((snapshot !== undefined) === (operations !== undefined)) throw new Error('Supply exactly one of snapshot or operations');
-    if (operations) return text(await session.edit(game => applyOperations(game, operations, fileOf), revision));
+  }, async ({ revision, snapshot, operations, patches }) => {
+    if ([snapshot, operations, patches].filter(value => value !== undefined).length !== 1) throw new Error('Supply exactly one of snapshot, operations or patches');
+    if (operations || patches) return text(await session.edit(game => {
+      applyOperations(game, operations ?? session.resolvePatches(revision, patches!), fileOf);
+    }, revision));
     const current = await session.save('draft');
     if (current.revision !== revision) throw new Error('AI save changed; read it again');
     openState(snapshot!).close();

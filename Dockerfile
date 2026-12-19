@@ -1,4 +1,7 @@
 FROM node:22-slim
+RUN apt-get update && apt-get install -y --no-install-recommends chromium chromium-sandbox ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+ENV NAUCTO_CHROMIUM=/usr/bin/chromium
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY vendor ./vendor

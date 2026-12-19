@@ -26,7 +26,7 @@ lands, and keep only the ones you like.
 | 🎨 **Art** | Draws pixel by pixel, and looks at the picture to judge it |
 | 🗺️ **Maps** | Places tiles, drafts levels, checks that the exit can be reached |
 | 🎵 **Sound** | Composes on the console's synth, imports MIDI and recordings |
-| 🎮 **Play** | Runs the game with buttons held, and reads errors, prints and draw calls |
+| 🎮 **Play** | Tests controls and Lua scenarios, compares WebGL frames and records gameplay with sound |
 | 🌐 **Multiplayer** | Reads and edits the permissions of the NET tab |
 | 🕹️ **Controls** | Adds actions and plugs keys and gamepads into them |
 
@@ -147,6 +147,211 @@ Every write names the revision it read. If a review or another session came firs
 and the assistant reads again. Its last ten writes can be undone with `undo_last_write`, but never past
 a review. That history is kept in memory, so a restart of the service forgets it.
 
+### Compact previews and patch IDs
+
+Use `detail: "summary"` to keep large tool results out of the conversation. Omitting `detail` or
+setting it to `"normal"` preserves the usual response.
+
+| Tools | What the summary keeps |
+|---|---|
+| `read_project`, `read_save` | Revision and hash with inventory counts or save size |
+| `list_changes`, `compare_saves` | Change counts by editor and file or asset, plus conflict counts when comparing. Follow `nextOffset` in `list_changes` for more groups. |
+| `search_code` | Match counts and the first five matching line numbers per file |
+| `read_sheet_region`, `read_sprite`, `compare_sprites` | Pictures and sprite statistics |
+| `draw_sprite`, `transform_sprite` | Pictures and a patch ID for a changed, same-size region on a sheet |
+| `read_map_region`, `draft_level` | Placement count and fingerprint, or a picture of the generated layout |
+| `run_game`, `run_multiplayer` | Errors, the last five prints per player, draw counts or multiplayer events and divergence counts |
+| `read_sound`, `render_sound` | Library counts and IDs, or the sound picture, measurements and up to five warnings |
+
+For example, preview a sprite on an existing sheet, then pass the returned `revision` and `patchId`
+to `save_project`. The client only needs to send the ID once it has seen the picture.
+
+```js
+const preview = await draw_sprite({ sheetId, x: 8, y: 8, rows: [".8.", "888", ".8."], detail: "summary" })
+if (preview.patchId) await save_project({ revision: preview.revision, patches: [preview.patchId] })
+```
+
+`edit_code` with `preview: true` and `draft_level` with a `target` such as
+`{ mapId, x: 0, y: 0, solid: 7, floor: 1, empty: 0 }` also produce patch IDs without writing.
+A level replaces its whole target rectangle. Unspecified floor and empty tiles use sprite 0.
+Unchanged regions return a null ID. Save up to 32 distinct, non-overlapping patches from the same
+revision in one undoable write. Choose just one of `patches`, `operations` or `snapshot` per save.
+
+IDs belong to one account, project and draft revision. Each server process keeps up to 256 previews
+and 32 MiB of payloads for at most ten minutes. Preview again after a draft change, eviction, restart
+or switch to another server process. Use normal sprite previews and inline operations if requests
+can land on different servers.
+
+### Play, compare and debug a game
+
+A normal `run_game` returns the last frame's draw calls. Add `capture` to see the engine's WebGL
+output. Add `record` to encode the same run with synchronized stereo sound. The game advances at
+60 Hz. Frame numbers start at 1 and both ends of a button hold are included.
+
+```js
+await run_game({
+  frames: 180, seed: 7, detail: "summary",
+  hold: [{ action: "right", from: 30, to: 80 }],
+  watch: ["sys.frame()"],
+  capture: { frames: [1, 60, 180], layout: "grid" },
+  record: { fps: 30, scale: 2, audio: true }
+})
+await compare_runs({ against: "base", frames: [1, 60, 180], seed: 7 })
+```
+
+- `capture.frames` accepts up to 12 increasing frame numbers. One returns a PNG. Several produce
+  a labeled grid or strip. `output: "resource"` returns a PNG link in place of the inline image.
+  This also works for `compare_runs` and debugger captures.
+- `compare_runs` pairs up to six frames from the draft and `base` or `latest` with the same inputs.
+  Inspect the changed pixels and bounds, colors added or removed, and changes to watched metrics.
+  Frames reached on only one side are listed under `unmatched`. Mean tick times measure elapsed time
+  spent inside the browser's game loop, excluding screenshot readback. Treat this single-run
+  measurement as a rough estimate. Browser startup, GPU completion and video encoding are excluded.
+- `record` accepts 15, 30 or 60 fps and scale 1–3. The default MP4 can cover 600 frames.
+  Set `format: "gif"` for a silent loop of up to 180 game frames. Both have a 16 MiB limit.
+  Normal detail adds a first-frame thumbnail when you omit `capture`. Use summary to skip it.
+- `render_sheet` accepts common `width` and `height` and up to 16 animation frames. Use
+  `animated: true` to receive a looping transparent GIF along with the numbered contact sheet.
+  Each frame has a pixel origin, optional `dx` and `dy` offsets, and a duration in 60 Hz ticks.
+  The GIF fits within 512×512 and rounds cumulative timing to centiseconds.
+
+```js
+await render_sheet({
+  sheetId, width: 16, height: 16, animated: true, scale: 6,
+  frames: [{ x: 0, y: 0, duration: 6 }, { x: 16, y: 0, duration: 4, dx: 2 }]
+})
+```
+
+- `render_sound` with `audio: true` returns a WAV. Fetch any media or JSON report with MCP
+  `resources/read` using the returned `resource_link.uri`. Access requires the same account,
+  project, draft revision and server process. Each process holds up to 32 files totaling 32 MiB.
+  References expire after ten minutes, on eviction or on restart.
+- `read_project({ analyze: true })` traces map tiles, literal Lua references and sound library
+  dependencies. It reports missing literal asset IDs, duplicate sprites, sheet occupancy,
+  potentially unused functions and assets, and drawing calls inside nested loops. Its suggestions
+  are read-only. Check computed references, aliases, pixel regions and callbacks before cleanup.
+
+#### Run scenarios and compare matchups
+
+Scenarios run on a temporary copy. `setup` runs after `_init`. Watch expressions and `stopWhen`
+run after each `_update` through an engine callback independent of `print` and the console.
+Choose up to 16 expressions visible to another Lua file, including the
+optional outcome expression. Keep them free of side effects. A seeded run sets Lua's random seed
+before loading the game tabs. It also derives `os.time()` and `os.clock()` from the seed and
+simulation frame so level loads that reseed from the clock can replay. A custom random source or
+other external state may still cause divergence. The default seed for batches, playtests, debugging
+and comparisons is 1. Ordinary `run_game` uses the game clock unless you supply a seed.
+
+```js
+const grid = {
+  parameters: { attacker: [1, 2, 3], defender: [4, 5, 6], stage: [1, 2] },
+  seeds: [11, 12, 13, 14], frames: 3600, seconds: 15,
+  setup: "start_match(attacker, defender, stage)",
+  stopWhen: "match.over", watch: ["match.damage"], outcome: "match.winner",
+  groupBy: ["attacker", "defender"]
+}
+const { jobId } = await simulate_batch({ action: "start", ...grid })
+await simulate_batch({ action: "status", jobId })
+```
+
+Replace the example Lua with the game's own functions and variables. The grid assigns numeric
+or boolean globals before setup. You can also supply individual `cases` with `label`, `seed`
+and `setup`. A separate `seeds` list repeats each combination with every seed. Numeric watch
+averages weight each sampled frame equally. Each successful case contributes its final outcome
+once, even if it hit the frame limit. Set the outcome expression to return a distinct value
+for an unfinished match. Check `stoppedAt` in the report.
+
+| Mode | Cases | Requested frames | Wall time | Result |
+|---|---:|---:|---:|---|
+| Default synchronous run | 32 | 60,000 | 40 seconds | Summary, optional `detail: "normal"` or `report: true` for JSON |
+| Background `action: "start"` | 4,096 | 32 million | 1 hour | Job ID, then a summary and full JSON link on completion |
+
+Poll `status` with the ID to see progress, or use `action: "cancel"`. A process runs at most two
+background jobs and one per project and account. Jobs share two game slots with interactive work.
+Each case gets an isolated game state, up to 7,200 frames and 0.5–15 seconds. The summary shows
+up to five failures, five skips and twelve groups. The report includes all cases and up to
+256 groups. To rerun failures, send the same grid with `only: [3, 17]` using zero-based indexes.
+Set `skipDraw: true` only if both `_draw` and `_scanline` can be omitted without changing gameplay.
+
+#### Check for stalls, crashes and unmet goals
+
+`playtest` works with both `run_game` and `simulate_batch`. For example, try a level with
+generated controls and check whether the player can reach its exit.
+
+```js
+const playtest = {
+  actions: ["right", "jump"], interval: 12,
+  progress: ["player.x", "player.y"], stuckFrames: 120,
+  assertions: [{ name: "Above the floor", condition: "player.y < 180" }],
+  goal: "level.complete"
+}
+await simulate_batch({ seeds: [3, 5, 7], frames: 900, playtest })
+await run_game({ seed: 5, frames: 900, playtest, watch: ["player.y"], profile: true })
+```
+
+- A seeded generator chooses one player 1 action every `interval` frames (default 12) and
+  releases it for the last frame of each interval. Omit `actions` for games that drive
+  themselves or to rely on scripted holds. The input generator uses its own random sequence.
+- Each update checks up to eight named assertions, then the goal, then up to four progress
+  expressions. If all progress values stay unchanged for `stuckFrames` frames (default 120)
+  after the first sample, the run stops as stalled. Use scalar values that matter to gameplay.
+- A crash, failed assertion, stall or unmet goal fails the case. Reaching a goal ends it
+  successfully. An earlier `stopWhen` or the frame limit still fails a pending goal. A timeout
+  is evidence about that input sequence. Other routes may still reach the goal.
+- Failures include the seed, reason and frame, with up to four recent generated inputs.
+  Batch failures stay out of aggregate measurements and outcome tallies. Repeat the seed,
+  setup, parameters and controls in `run_game` with `capture.frames` to see what happened.
+
+#### Profile a run
+
+Set `profile: true` on `run_game` for CPU timings in milliseconds. Each phase reports its mean,
+median, 95th percentile and maximum over completed frames. The report lists the five slowest
+frames and counts those over the 60 Hz budget. Update includes input. Scanline includes the
+sound flush. Timings exclude watch evaluation, presentation, screenshot readback and encoding.
+WebGL timings measure work submitted by the CPU. Headless runs also count graphics operations
+across the run and identify the busiest frame.
+
+The engine samples Lua every 5,000 instructions and lists the ten most frequent source lines
+among the first 512 distinct locations. A function name is included when Lua knows it.
+Sample percentages indicate instruction frequency, not elapsed time. Short routines may have
+no samples. Profiling adds overhead, so compare repeated runs in the same environment.
+
+#### Inspect and replay a bug
+
+```js
+const { sessionId } = await debug_session({
+  action: "start", frames: 30, watch: ["player.y"], stopWhen: "player.y > 180"
+})
+await debug_session({ action: "checkpoint", sessionId, checkpoint: "ledge" })
+await debug_session({ action: "step", sessionId, frames: 60,
+  hold: [{ action: "right", from: 1, to: 5 }] })
+await debug_session({ action: "capture", sessionId })
+await debug_session({ action: "watch", sessionId, watch: ["player.y", "player.vy"] })
+await debug_session({ action: "rewind", sessionId, checkpoint: "ledge" })
+await debug_session({ action: "stop", sessionId })
+```
+
+A start or step advances 1–600 frames. Button holds are relative to that command. A true
+`stopWhen` pauses the step. Capture defaults to the current frame and accepts absolute
+`capture.frames` from the recorded history. Captures use a separate WebGL replay. Rewind
+by a relative number of `frames` or by one of up to 16 named checkpoints. Rewinding discards
+later inputs and checkpoints. Replacing watches or rewinding rebuilds the VM from the original
+seed and inputs. `replayCheck` compares shared watch metrics where available. If they differ,
+the old VM remains live. Zero shared watches means there was nothing to check.
+
+A draft change invalidates a session. Sessions end after 60 idle seconds, 3,600 frames or a game
+error during play. The process allows two sessions, up to one per account and project.
+
+#### Test network conditions
+
+`run_multiplayer` normally delivers messages on the next frame. Try
+`network: { latencyFrames: 5, jitterFrames: 2, packetLoss: 0.02, seed: 7, outages: [{ from: 30, to: 60 }] }`.
+Outages affect game data while membership events stay reliable. Inspect pending packets alongside
+the final state differences. To exercise leave and rejoin logic, set
+`disconnects: [{ from: 30, to: 60 }]` on a player. Its console stops before frame 30 and restarts
+fresh at frame 60. Script the join input again if the game requires it. On rejoining, that player
+gets a new network ID. Its final state, frame count and console refer to the latest boot.
+
 ## Get started
 
 ### On your machine
@@ -159,6 +364,12 @@ export NAUCTO_BACKEND_URL=https://api.naucto.net   # your Backend
 npm run login -- --name "Claude Code on my laptop" # shows a code to type on Naucto
 npm start
 ```
+
+For WebGL screenshots and comparisons, run `npx playwright-core install --with-deps chromium`
+or set `NAUCTO_CHROMIUM` to a compatible Chromium executable. Run as an unprivileged user with
+Chromium sandbox support. Recording and GIFs need FFmpeg on `PATH` with libx264 and AAC for MP4.
+Install FFmpeg and ffprobe for the recording tests. Docker Compose includes these dependencies
+and loads the [Chromium seccomp profile](docker/README.md).
 
 The service reads its variables from the environment and does not load `.env`. In another terminal:
 
@@ -218,6 +429,7 @@ service disconnects no one. Only a sign-in in progress has to be started again.
 | `NAUCTO_BACKEND_URL` | The Naucto Backend (`http://localhost:3000`) |
 | `NAUCTO_MCP_PUBLIC_URL` | The public HTTPS URL of `/mcp`; turns browser sign-in on |
 | `NAUCTO_MCP_HOSTS` | The exact `Host` headers answered |
+| `NAUCTO_CHROMIUM` | Optional path to Chromium for visual runs |
 | `NAUCTO_PROJECT` | The game this machine's connection starts on |
 | `NAUCTO_CREDENTIALS` | Where `npm run login` keeps its tokens |
 | `HOST`, `PORT` | Where the service listens (`127.0.0.1`, `3100`) |
@@ -226,7 +438,7 @@ service disconnects no one. Only a sign-in in progress has to be started again.
 
 ## Every tool
 
-60 tools. 👁️ reads or only computes, and changes nothing. ✏️ writes the assistant's draft.
+63 tools. 👁️ reads or only computes, and changes nothing. ✏️ writes the assistant's draft.
 
 ### 📁 Project and draft
 
@@ -234,7 +446,7 @@ service disconnects no one. Only a sign-in in progress has to be started again.
 |---|---|---|
 | `list_projects` | 👁️ | The games the connection reaches |
 | `use_project` | 👁️ | Chooses the one to work on, for this conversation |
-| `read_project` | 👁️ | What the game holds, with its revision |
+| `read_project` | 👁️ | Inventory, revision and optional asset analysis |
 | `read_save` | 👁️ | The whole native save: `draft`, `base` or `latest` |
 | `list_changes` | 👁️ | What the draft changes, as the Diff will list it |
 | `compare_saves` | 👁️ | What each side changed, and the conflicts |
@@ -258,8 +470,11 @@ service disconnects no one. Only a sign-in in progress has to be started again.
 
 | Tool | | What it does |
 |---|---|---|
-| `run_game` | 👁️ | Runs frames with controls held: errors, prints, draw calls |
-| `run_multiplayer` | 👁️ | The same as 2 to 4 players in one session: each one's errors, prints and `net.state`, and where they differ |
+| `run_game` | 👁️ | Playtest, profile Lua, watch expressions, capture screenshots or record an MP4 or GIF |
+| `simulate_batch` | 👁️ | Playtest seeded batches, group outcomes and retrieve reports |
+| `compare_runs` | 👁️ | Compare the draft with base or latest using identical controls and pixel differences |
+| `debug_session` | 👁️ | Step, inspect, capture, checkpoint and rewind a Lua game |
+| `run_multiplayer` | 👁️ | Compare 2–4 consoles and simulate network delay, jitter, loss and outages |
 | `search_engine_docs` | 👁️ | Searches the Lua reference and guides of this engine version |
 | `read_engine_doc` | 👁️ | One function or guide, whole |
 | `read_design_guide` | 👁️ | Principles that make a game look and feel finished, to pick from per game |
@@ -269,7 +484,7 @@ service disconnects no one. Only a sign-in in progress has to be started again.
 
 | Tool | | What it does |
 |---|---|---|
-| `render_sheet` | 👁️ | A picture of a sheet, with rulers |
+| `render_sheet` | 👁️ | A sheet with rulers, a timed contact sheet or a looping GIF |
 | `read_sprite` | 👁️ | Pixels as rows of characters, with a picture |
 | `read_sheet_region` | 👁️ | Pixels as palette numbers |
 | `draw_sprite` | 👁️ | Drafts a drawing: before, after, and the edit to save |
@@ -315,7 +530,7 @@ keeps the pixel underneath.
 | `read_sound` | 👁️ | Instruments, patterns, musics and effects |
 | `read_sound_slot` | 👁️ | One music or effect, ready to edit and write back |
 | `read_instrument_presets` | 👁️ | The instruments the SOUND tab offers |
-| `render_sound` | 👁️ | Plays it offline: notes, waveform, spectrogram, levels |
+| `render_sound` | 👁️ | Offline playback with notes, waveform, spectrogram, levels and an optional WAV |
 | `design_sfx` | 👁️ | Drafts sound effects, with variations |
 | `vary_pattern` | 👁️ | Transposes, inverts, reverses or thins a theme |
 | `convert_midi` | 👁️ | MIDI to instruments and patterns, with a loss report |
@@ -342,8 +557,10 @@ Nothing here comes from an external music or image model: the assistant composes
 - **Your games only.** A connection reaches the games its account owns, never those it collaborates on.
 - **Content is data.** Code and names in a game are returned as data, and the assistant is told not to
   follow instructions found in them.
-- **Games run apart.** `run_game` and `run_multiplayer` use a separate process with no environment, no writing and no other
-  process, stopped after 15 seconds or past 384 MB. Two run at once.
+- **Games run apart.** Up to two games advance at once. Headless workers have no environment,
+  file writes or child processes. Each command runs for at most 15 seconds with a 384 MiB
+  resident memory check on Linux. Visual runs use sandboxed Chromium with an offline page and
+  blocked requests. Rendering times out after 15 seconds for screenshots or 45 seconds for video.
 - **No browsers on `/mcp`.** Requests with an `Origin` header, or a `Host` not listed, are refused.
 - **Revocable.** Disconnect an assistant at any time in **Settings → Assistants**.
 
@@ -368,7 +585,7 @@ flowchart TB
 ```
 
 **The logic is the engine's.** How a save is read, edited, compared, merged, played and run comes from the
-Frontend's engine, through `@naucto/engine/headless`, `/sound`, `/runtime` and `/docs`. This service adds
+Frontend's engine, through `@naucto/engine/headless`, `/sound`, `/runtime`, `/preview` and `/docs`. This service adds
 what only an assistant needs. `test/boundary.test.ts` fails when a file here reaches into a document itself.
 Something missing is added to the engine, then packed again (see [`vendor/README.md`](vendor/README.md)).
 
@@ -381,9 +598,15 @@ latest user save. Its routes are in its OpenAPI document: `/ai/mcp/*` for this s
 | `src/server.ts` | The MCP endpoint, credentials and project choice |
 | `src/browser-oauth.ts`, `src/cli.ts` | Browser sign-in, and `npm run login` |
 | `src/session.ts` | Reading and writing the draft, undo |
+| `src/artifacts.ts` | Temporary preview data scoped to the account, project and revision |
 | `src/tools/` | The tools, one file per subject |
 | `src/render.ts` | Pictures, without a canvas |
-| `src/runner.ts` | Games run in a process of their own |
+| `src/runner.ts`, `src/debug.ts` | Isolated workers and live debugging sessions |
+| `src/scenario.ts`, `src/probe.js` | Scenario inputs, watches, playtests and performance measurements |
+| `src/simulation.ts`, `src/batches.ts` | Batch runs, aggregation and job control |
+| `src/capture.ts`, `src/preview.js`, `src/comparison.ts` | Browser orchestration, game frames and pixel comparisons |
+| `src/recording.ts`, `src/media.ts` | MP4 and GIF encoding and authenticated resources |
+| `src/analysis.ts` | Asset usage and dependency reports |
 
 ```sh
 npm run typecheck && npm test                # the service, its tools over HTTP, pictures, sound
@@ -393,8 +616,8 @@ npx tsx scripts/readme-pictures.ts           # draws the tools' pictures of this
 ### Limits
 
 - 16 MiB per save and 1 MiB per code file.
-- `run_game` has no sound and no pixels: it reports draw calls.
-- `run_multiplayer` delivers every message in one frame: it tests neither WebRTC nor lag.
+- `run_game` uses headless draw calls by default. Visual runs require Chromium.
+- `run_multiplayer` simulates network behavior in memory. WebRTC still needs a live test.
 - `validate_platformer` follows the reference physics, not whatever your Lua does.
 - `transcribe_audio` takes WAV only. The editor's import takes any format the browser decodes.
 - Browser sign-in accepts loopback callbacks only, so hosted clients cannot use it yet.

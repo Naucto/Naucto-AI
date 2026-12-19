@@ -6,6 +6,8 @@ import express from 'express';
 import { z } from 'zod';
 import { browserOAuth } from './browser-oauth.js';
 import { readTokens, TokenSource } from './credentials.js';
+import { mediaResources } from './media.js';
+import { simulationTools } from './tools/simulation.js';
 import { ProjectSession } from './session.js';
 import { artTools } from './tools/art.js';
 import { codeTools } from './tools/code.js';
@@ -259,7 +261,7 @@ async function serve(
 
   const session = new ProjectSession(call, () => `${userId}:${project}`);
 
-  const server = new McpServer({ name: 'naucto', version: '0.4.0' }, { instructions: `Naucto fantasy-console projects. You own an isolated draft save: read with read_*, edit it with the write_*, edit_* and create_* tools; every write is immediate and only in your draft. The user's project never changes through MCP tools: a person reviews your changes in the editor's Diff and keeps or refuses each one. list_changes is what they will see. undo_last_write takes your last write back. compare_saves shows what the user changed meanwhile; merge_latest_save brings it in and asks about conflicts. Never claim to approve, publish or apply to the user project. A key that reaches several games works on one at a time: call list_projects, then use_project. Know the API before writing code (search_engine_docs, read_engine_doc), and read read_design_guide before building or polishing a game: pick what fits this game rather than giving every game the same look, and run what you wrote (check_code, run_game; run_multiplayer for a game several play). Look at your work before saving it: render_sheet, render_map and compare_sprites for art (draw with draw_sprite and transform_sprite), render_sound for music and effects. ${UNTRUSTED}` });
+  const server = new McpServer({ name: 'naucto', version: '0.4.0' }, { instructions: `Naucto fantasy-console projects. You own an isolated draft save: read with read_*, edit it with the write_*, edit_* and create_* tools; every write is immediate and only in your draft. Prefer detail="summary" when available unless you need the contents. Save preview IDs together with save_project({revision, patches:[patchId]}). The user's project never changes through MCP tools: a person reviews your changes in the editor's Diff and keeps or refuses each one. list_changes is what they will see. undo_last_write takes your last write back. compare_saves shows what the user changed meanwhile; merge_latest_save brings it in and asks about conflicts. Never claim to approve, publish or apply to the user project. A key that reaches several games works on one at a time: call list_projects, then use_project. Know the API before writing code (search_engine_docs, read_engine_doc), and read read_design_guide before building or polishing a game: pick what fits this game rather than giving every game the same look, and run what you wrote (check_code, run_game; run_multiplayer for a game several play). Use run_game with capture.frames for actual screenshots and simulate_batch for temporary test cases. Look at your work before saving it: render_sheet, render_map and compare_sprites for art (draw with draw_sprite and transform_sprite), render_sound for music and effects. ${UNTRUSTED}` });
   const read = READ;
 
   server.registerTool('list_projects', {
@@ -312,7 +314,7 @@ async function serve(
     return text({ projectId: connection.projectId, name: connection.name ?? null, current: true });
   });
 
-  for (const register of [projectTools, codeTools, artTools, mapTools, soundTools, netTools, controlTools, runTools, docTools]) register(server, session);
+  for (const register of [projectTools, codeTools, artTools, mapTools, soundTools, netTools, controlTools, runTools, simulationTools, mediaResources, docTools]) register(server, session);
 
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   res.on('close', () => { void transport.close(); void server.close(); });
