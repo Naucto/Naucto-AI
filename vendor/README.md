@@ -1,13 +1,13 @@
 # Shared engine dependency
 
 The archive contains the Node modules, Lua reference and WebGL preview bundle from
-[`@naucto/engine`](https://github.com/Naucto/Frontend/tree/57158da930216577d3ec57f0c54540046a1353f7/packages/engine).
+[`@naucto/engine`](https://github.com/Naucto/Frontend/tree/b7ee47a2f838d10cadb42b21a9a3789abc175f05/packages/engine).
 Its manifest records the full Frontend revision. npm verifies the archive against the lockfile.
 
 To reproduce the archive, run these commands in a clean Frontend checkout.
 
 ```sh
-git checkout 57158da930216577d3ec57f0c54540046a1353f7
+git checkout b7ee47a2f838d10cadb42b21a9a3789abc175f05
 git submodule update --init docs
 npm ci
 npm run docs:build
