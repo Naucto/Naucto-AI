@@ -1,10 +1,11 @@
 import { convertMidi, INSTRUMENT_PRESETS, readMidi, usersOfSound } from '@naucto/engine/sound';
 import type { EditableGame } from '@naucto/engine/headless';
 import { z } from 'zod';
-import { bake, decodeWav, instrumentOf, measure, pianoRollOf, projectDraft, renderDraft, soundDraftSchema, soundPictures, transcribeRecording, writeDraft } from '../sound.js';
+import { previewLink } from '../media.js';
+import { bake, decodeWav, encodeWav, instrumentOf, measure, pianoRollOf, projectDraft, renderDraft, soundDraftSchema, soundPictures, transcribeRecording, writeDraft } from '../sound.js';
 import { designSfx, SFX_KINDS, varyPattern } from '../sound-design.js';
 import { saveSource } from '../session.js';
-import { READ, type Register, text, UNTRUSTED, withPicture } from './shared.js';
+import { detail, READ, type Register, text, UNTRUSTED, withPicture } from './shared.js';
 
 const category = z.enum(['MUSIC', 'SFX']);
 const slot = z.number().int().min(0).max(255);
@@ -16,10 +17,18 @@ const resolveDraft = (input: z.infer<typeof draftInput>, game: EditableGame) => 
 
 export const soundTools: Register = (server, session) => {
   server.registerTool('read_sound', {
-    description: `Instruments, patterns, musics and sound effects. Filter by id to keep the answer small. To change a music or an effect, read_sound_slot gives it in the shape write_sound takes. ${UNTRUSTED}`,
-    inputSchema: { source: saveSource.default('draft'), ids: z.array(z.string()).max(50).optional() }, annotations: READ,
-  }, async ({ source, ids }) => session.read(source, game => {
-    const pick = <T>(map: ReadonlyMap<string, T>) => Object.fromEntries([...map].filter(([key]) => !ids || ids.includes(key)));
+    description: `Sound library. Filter instruments and patterns by id. Summary gives counts and up to 20 IDs per category. read_sound_slot gives one song or effect in the shape write_sound takes. ${UNTRUSTED}`,
+    inputSchema: { source: saveSource.default('draft'), ids: z.array(z.string()).max(50).optional(), detail }, annotations: READ,
+  }, async ({ source, ids, detail: level }) => session.read(source, game => {
+    const wanted = (key: string) => !ids || ids.includes(key);
+    const pick = <T>(map: ReadonlyMap<string, T>) => Object.fromEntries([...map].filter(([key]) => wanted(key)));
+    if (level === 'summary') {
+      const inventory = (map: ReadonlyMap<string, unknown>, filter = false) => {
+        const selected = filter ? [...map.keys()].filter(wanted) : [...map.keys()];
+        return { count: selected.length, ids: selected.slice(0, 20) };
+      };
+      return text({ instruments: inventory(game.getInstruments(), true), patterns: inventory(game.getPatterns(), true), songs: inventory(game.getSongs()), sfx: inventory(game.getSfx()), samples: inventory(game.getSamples()) });
+    }
     return text({ instruments: pick(game.getInstruments()), patterns: pick(game.getPatterns()), songs: Object.fromEntries(game.getSongs()), sfx: Object.fromEntries(game.getSfx()), samples: [...game.getSamples().keys()] });
   }));
 
@@ -57,12 +66,18 @@ export const soundTools: Register = (server, session) => {
   })));
 
   server.registerTool('render_sound', {
-    description: 'Play a sound offline on the console\'s own synth and look at it: piano roll of the notes as written (colour = instrument, dashes = block boundaries), waveform, spectrogram; with levels, voice-stealing warnings and audibleAsWritten, how much of what you wrote is actually heard. Give a project slot, or a draft in the shape write_sound takes. Use it on every sound before saving it. Writes nothing.',
-    inputSchema: { source: draftInput, maxSeconds: z.number().min(0.5).max(120).default(30) }, annotations: READ,
-  }, async ({ source, maxSeconds }) => session.read('draft', game => {
+    description: 'Play a sound offline on the console\'s own synth and look at it: piano roll of the notes as written (colour = instrument, dashes = block boundaries), waveform, spectrogram; with levels, voice-stealing warnings and audibleAsWritten, how much of what you wrote is actually heard. Give a project slot, or a draft in the shape write_sound takes. Set audio=true for a playable WAV resource. Writes nothing.',
+    inputSchema: { source: draftInput, maxSeconds: z.number().min(0.5).max(120).default(30), detail, audio: z.boolean().default(false) }, annotations: READ,
+  }, async ({ source, maxSeconds, detail: level, audio }) => session.read('draft', (game, save) => {
     const { as, draft, label } = resolveDraft(source, game);
     const rendered = renderDraft(draft, { as, maxSeconds }, game);
-    return withPicture(soundPictures(rendered, label), { ...measure(rendered), warnings: rendered.warnings });
+    const { notice, ...metrics } = measure(rendered);
+    const result = withPicture(soundPictures(rendered, label), level === 'summary'
+      ? { ...metrics, warnings: rendered.warnings.slice(0, 5), warningCount: rendered.warnings.length }
+      : { ...metrics, notice, warnings: rendered.warnings });
+    if (!audio) return result;
+    const link = previewLink(session, save.revision, 'wav', encodeWav(rendered.mono, rendered.rate));
+    return { content: [...result.content, link] };
   }));
 
   server.registerTool('design_sfx', {

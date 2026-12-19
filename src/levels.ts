@@ -56,7 +56,7 @@ export function draftLevel(width: number, height: number, seed: number, profile:
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 8 || height < 8 || width > 128 || height > 64) throw new Error('Level size must be 8–128 by 8–64');
   let state = seed >>> 0 || 1;
   const random = () => { state ^= state << 13; state ^= state >>> 17; state ^= state << 5; return (state >>> 0) / 4294967296; };
-  const grid = Array.from({ length: height }, () => Array<string>(width).fill('solid'));
+  const grid = Array.from({ length: height }, () => Array<'solid' | 'floor' | 'empty'>(width).fill('solid'));
   if (profile === 'top-down') {
     const stack: [number, number][] = [[1, 1]];
     grid[1]![1] = 'floor';

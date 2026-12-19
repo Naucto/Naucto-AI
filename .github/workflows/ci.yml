@@ -18,8 +18,14 @@ jobs:
           node-version: 22
       # From the lockfile and nothing cached: a vendored engine that does not match it fails here.
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: sudo apt-get install -y ffmpeg
       - run: npm run typecheck
-      - run: npm test
+      # Use the runner's installed Chrome so Ubuntu can apply its sandbox profile.
+      - name: Test with sandboxed Chrome
+        run: |
+          chrome=$(command -v google-chrome)
+          "$chrome" --version
+          NAUCTO_CHROMIUM="$chrome" npm test
 
   docker:
     runs-on: ubuntu-latest
@@ -28,7 +34,17 @@ jobs:
       - run: docker build -t naucto-ai .
       - name: The service answers, and a game runs apart from it
         run: |
-          docker run -d --name ai -p 3100:3100 naucto-ai
+          docker run -d --init --security-opt "seccomp=$PWD/docker/chromium-seccomp.json" --name ai -p 3100:3100 naucto-ai
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:3100/healthz && break; sleep 1; done
           curl -sf http://127.0.0.1:3100/healthz
           docker exec ai node_modules/.bin/tsx -e "import('./src/runner.ts').then(async ({ runGame }) => { const { openState } = await import('@naucto/engine/headless'); const open = openState('AAA='); open.game.seedDefaults(); const run = await runGame(open.save(), { frames: 5, held: [], draws: 5 }); if (run.error || run.frames !== 5) throw new Error(JSON.stringify(run)); })"
+      - name: Capture a real frame in the sandboxed container
+        run: |
+          docker exec ai node --import tsx --input-type=module -e "
+            import { captureGame } from './src/capture.ts';
+            import { openState } from '@naucto/engine/headless';
+            const open = openState('AAA=');
+            open.game.seedDefaults();
+            const run = await captureGame(open.save(), { frames: 2, held: [], capture: { frames: [2], layout: 'grid', scale: 1 } });
+            if (run.error || run.shots.length !== 1) throw new Error('No screenshot');
+          "

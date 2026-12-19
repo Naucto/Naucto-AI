@@ -6,7 +6,7 @@ import { spriteNumber } from '../operations.js';
 import { gridPicture } from '../render.js';
 import { saveSource, sha } from '../session.js';
 import { mapGrid } from '../sprites.js';
-import { mapOf, READ, type Register, text, UNTRUSTED, withPicture } from './shared.js';
+import { detail, mapOf, READ, type Register, text, UNTRUSTED, withPicture } from './shared.js';
 
 const at = z.number().int().min(0);
 const size = z.number().int().min(MIN_MAP_SIZE).max(MAX_MAP_SIZE);
@@ -14,14 +14,15 @@ const mapName = z.string().min(1).max(24);
 
 export const mapTools: Register = (server, session) => {
   server.registerTool('read_map_region', {
-    description: `Sprite numbers of a map region, row-major (0 = empty), with its fingerprint. At most 128×64. ${UNTRUSTED}`,
-    inputSchema: { source: saveSource.default('draft'), mapId: z.string(), x: at, y: at, width: z.number().int().min(1).max(128), height: z.number().int().min(1).max(64) },
+    description: `Sprite numbers of a map region, row-major (0 = empty), with its fingerprint. Summary counts placed tiles. At most 128×64. ${UNTRUSTED}`,
+    inputSchema: { source: saveSource.default('draft'), mapId: z.string(), x: at, y: at, width: z.number().int().min(1).max(128), height: z.number().int().min(1).max(64), detail },
     annotations: READ,
-  }, async ({ source, mapId, x, y, width, height }) => session.read(source, game => {
+  }, async ({ source, mapId, x, y, width, height, detail }) => session.read(source, game => {
     const map = mapOf(game, mapId);
     if (x + width > map.width || y + height > map.height) throw new Error('Region outside the map');
     const tiles = Array.from({ length: width * height }, (_, i) => map.getTile(x + (i % width), y + Math.floor(i / width)));
-    return text({ mapId, x, y, width, height, tiles, contentHash: sha(new Uint8Array(Uint16Array.from(tiles).buffer)) });
+    const data = detail === 'summary' ? { placedTiles: tiles.filter(Boolean).length } : { tiles };
+    return text({ mapId, x, y, width, height, ...data, contentHash: sha(new Uint8Array(Uint16Array.from(tiles).buffer)) });
   }));
 
   server.registerTool('render_map', {
@@ -88,10 +89,33 @@ export const mapTools: Register = (server, session) => {
   })));
 
   server.registerTool('draft_level', {
-    description: 'Deterministic top-down maze or platformer scaffold of semantic roles (floor/solid/empty). Choose a sprite number for each role (look at render_sheet) and make it with create_map. Writes nothing.',
-    inputSchema: { width: z.number().int().min(8).max(128), height: z.number().int().min(8).max(64), seed: z.number().int(), profile: z.enum(['top-down', 'platformer']) },
+    description: 'Seeded maze or platformer layout. Summary shows the layout without the role grid. Give a target to preview replacing a map region with chosen sprites (floor and empty default to 0) and get a patchId for save_project. Writes nothing.',
+    inputSchema: {
+      width: z.number().int().min(8).max(128), height: z.number().int().min(8).max(64), seed: z.number().int(), profile: z.enum(['top-down', 'platformer']), detail,
+      target: z.object({ mapId: z.string().min(1).max(100), x: at.default(0), y: at.default(0), solid: spriteNumber, floor: spriteNumber.default(0), empty: spriteNumber.default(0) }).strict().optional(),
+    },
     annotations: READ,
-  }, async ({ width, height, seed, profile }) => text(draftLevel(width, height, seed, profile)));
+  }, async ({ width, height, seed, profile, detail, target }) => {
+    const level = draftLevel(width, height, seed, profile);
+    if (!target && detail === 'normal') return text(level);
+    const cells = level.roles.flat();
+    const picture = gridPicture({ width, height, pixels: cells.map(role => role === 'solid' ? 1 : 2) },
+      ['#000000', '#183450', '#ebf5f2'], { scale: 5, cell: 0, label: 'Layout - dark cells are solid' });
+    const layout = { width, height, seed, profile, solidTiles: cells.filter(role => role === 'solid').length,
+      ...(detail === 'normal' ? { roles: level.roles } : {}) };
+    if (!target) return withPicture(picture, layout);
+    return session.read('draft', (game, { revision }) => {
+      const map = mapOf(game, target.mapId);
+      if (target.x + width > map.width || target.y + height > map.height) throw new Error('Region outside the map');
+      const changes = cells.flatMap((role, i) => {
+        const x = target.x + i % width, y = target.y + Math.floor(i / width);
+        const before = map.getTile(x, y), sprite = target[role];
+        return before === sprite ? [] : [{ x, y, before, sprite }];
+      });
+      const patchId = changes.length ? session.storePatch(revision, { kind: 'tiles', mapId: map.id, changes }) : null;
+      return withPicture(picture, { ...layout, target, revision, changedTiles: changes.length, patchId });
+    });
+  });
 
   server.registerTool('validate_top_down_path', {
     description: 'Four-neighbour connectivity on explicitly declared walkable cells. Not a claim about arbitrary game code.',

@@ -2,6 +2,9 @@
 services:
   naucto-ai:
     build: .
+    init: true
+    security_opt:
+      - seccomp=./docker/chromium-seccomp.json
     restart: unless-stopped
     environment:
       # The port the server listens on, which the health check reads too.
@@ -11,7 +14,7 @@ services:
       # The Host headers answered. Behind a proxy that forwards as localhost (a preview), the default
       # fits; a public deployment sets its exact host:port.
       NAUCTO_MCP_HOSTS: ${NAUCTO_MCP_HOSTS:-localhost:${PORT:-3100},127.0.0.1:${PORT:-3100}}
-    # Games are run in processes of their own, stopped past 384 MB each, two at a time.
+    # Two active games share this limit with the service, Chromium and FFmpeg.
     mem_limit: 1536m
     ports:
       - "127.0.0.1:${PORT:-3100}:${PORT:-3100}"

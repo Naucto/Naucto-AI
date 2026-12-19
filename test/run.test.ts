@@ -34,6 +34,19 @@ test('a game that takes too much memory is stopped, and the service is not', asy
   assert.equal((await run('print(1)')).error, null);
 });
 
+test('summary counts omitted prints before clipping and bounds even very long lines', async () => {
+  const snapshot = state(game => game.setFileText(game.files[0]!.id,
+    'function _update() print(string.rep("x", 400)) end\nfunction _draw() gfx.clear(1) end'));
+  const single = await runGame(snapshot, { frames: 140, draws: 0, held: [], detail: 'summary' });
+  assert.equal(single.drawnCount, 1);
+  const multi = await runPlayers(snapshot, { frames: 140, players: [{ held: [] }, { held: [] }], detail: 'summary' });
+  for (const log of [single, ...multi.players]) {
+    assert.equal(log.console.length, 5);
+    assert.equal(log.consoleOmitted, 135);
+    assert.ok(log.console.every(line => line.text.length <= 301));
+  }
+});
+
 test('several players meet in one process, and what each has of the session comes back', async () => {
   const source = `local on = false
 function start() on = true end

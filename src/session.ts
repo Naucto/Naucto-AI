@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { openState, type EditableGame } from '@naucto/engine/headless';
 import { z } from 'zod';
+import { ArtifactStore } from './artifacts.js';
+import type { Operation } from './operations.js';
 
 export const sha = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
 export const stateHash = (state: string): string => sha(Buffer.from(state, 'base64'));
@@ -73,6 +75,8 @@ class History {
 }
 const size = (past: Past): number => past.snapshot.length + (past.base?.length ?? 0);
 const history = new History();
+// The HTTP server creates a new session on each call. Only detached edits outlive a preview.
+const patches = new ArtifactStore<Operation>();
 
 /* ---------------------------------------------------------------- one project */
 
@@ -82,6 +86,18 @@ const history = new History();
  */
 export class ProjectSession {
   constructor(private readonly call: Call, private readonly key: () => string) {}
+
+  /** Used internally by short-lived media and debugging sessions. */
+  get scope(): string { return this.key(); }
+
+  storePatch(revision: number, operation: Operation): string {
+    return patches.put(this.key(), revision, 'patch', operation);
+  }
+
+  resolvePatches(revision: number, ids: string[]): Operation[] {
+    if (new Set(ids).size !== ids.length) throw new Error('Supply each patch only once');
+    return ids.map(id => patches.get(this.key(), revision, id, 'patch'));
+  }
 
   async save(source: SaveSource = 'draft'): Promise<Save> {
     return { source, ...stateSchema.parse(await this.call(`workspace?source=${source}`)) };

@@ -20,6 +20,7 @@ export const saveProjectSchema = z.object({
   revision: z.number().int().positive(),
   snapshot: z.string().max(22369624).optional(),
   operations: z.array(operationSchema).min(1).max(10000).optional(),
+  patches: z.array(z.string().min(1).max(64)).min(1).max(32).optional(),
 }).strict();
 
 /**

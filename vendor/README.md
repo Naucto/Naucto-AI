@@ -1,11 +1,20 @@
 # Shared engine dependency
 
-This archive is the Node distribution of `@naucto/engine` built from Frontend commit
-`6b96b1767860` on `NCTO-320-naucto-ai`.
-Its manifest records the full source revision; npm's lockfile verifies archive integrity.
+The archive contains the Node modules, Lua reference and WebGL preview bundle from
+[`@naucto/engine`](https://github.com/Naucto/Frontend/tree/b7ee47a2f838d10cadb42b21a9a3789abc175f05/packages/engine).
+Its manifest records the full Frontend revision. npm verifies the archive against the lockfile.
 
-To update, run `npm run docs:build` (the package carries the Lua reference) then
-`npm run pack:node -w packages/engine` in the committed Frontend checkout,
-replace the archive here, then run `npm install ./vendor/<archive>`.
-The build script lives in `Frontend/packages/engine/scripts/pack-node.mjs`.
-Do not edit bundled code: change the engine source and rebuild.
+To reproduce the archive, run these commands in a clean Frontend checkout.
+
+```sh
+git checkout b7ee47a2f838d10cadb42b21a9a3789abc175f05
+git submodule update --init docs
+npm ci
+npm run docs:build
+npm run pack:node -w packages/engine
+```
+
+For engine changes, edit the source in Frontend, commit and build again. Copy the resulting
+archive from `packages/engine` here and run `npm install ./vendor/<archive>` in Naucto-AI.
+Remove the previous archive. Builds with local edits to tracked engine sources or scripts
+include a separate patch digest and a `.local` suffix for development.

@@ -1,8 +1,9 @@
+import type { EditableGame } from '@naucto/engine/headless';
 import { luaSyntaxError } from '@naucto/engine/runtime';
 import { z } from 'zod';
 import { codeText } from '../operations.js';
 import { saveSource } from '../session.js';
-import { fileOf, READ, type Register, text, UNTRUSTED } from './shared.js';
+import { detail, fileOf, READ, type Register, text, UNTRUSTED } from './shared.js';
 
 const fileId = z.string().min(1).max(100);
 const fileName = z.string().min(1).max(24);
@@ -22,13 +23,27 @@ export const codeTools: Register = (server, session) => {
   }));
 
   server.registerTool('search_code', {
-    description: `Lines of every Lua file that hold a text, with their line numbers. Plain text, not a pattern. ${UNTRUSTED}`,
-    inputSchema: { query: z.string().min(1).max(200), ignoreCase: z.boolean().default(false), source: saveSource.default('draft') },
+    description: `Find literal text in Lua files. Summary gives match counts and the first five line numbers per file. ${UNTRUSTED}`,
+    inputSchema: { query: z.string().min(1).max(200), ignoreCase: z.boolean().default(false), source: saveSource.default('draft'), detail },
     annotations: READ,
-  }, async ({ query, ignoreCase, source }) => session.read(source, game => {
+  }, async ({ query, ignoreCase, source, detail }) => session.read(source, game => {
     const fold = (value: string): string => ignoreCase ? value.toLowerCase() : value;
-    const matches = game.files.flatMap(file => file.text.toString().split('\n').flatMap((line, i) => fold(line).includes(fold(query)) ? [{ fileId: file.id, file: file.name, line: i + 1, text: line.slice(0, 300) }] : []));
-    return text({ total: matches.length, matches: matches.slice(0, 200) });
+    const needle = fold(query), matches = [], files = [];
+    let total = 0;
+    for (const file of game.files) {
+      const lines = file.text.toString().split('\n'), firstLines = [];
+      let count = 0;
+      for (const [i, line] of lines.entries()) {
+        if (!fold(line).includes(needle)) continue;
+        count++;
+        if (detail === 'summary') {
+          if (firstLines.length < 5) firstLines.push(i + 1);
+        } else if (matches.length < 200) matches.push({ fileId: file.id, file: file.name, line: i + 1, text: line.slice(0, 300) });
+      }
+      total += count;
+      if (count && detail === 'summary') files.push({ fileId: file.id, file: file.name, count, firstLines });
+    }
+    return text(detail === 'summary' ? { total, files } : { total, matches });
   }));
 
   server.registerTool('check_code', {
@@ -43,21 +58,33 @@ export const codeTools: Register = (server, session) => {
   });
 
   server.registerTool('edit_code', {
-    description: 'Replace exact pieces of one Lua file in the AI draft, leaving the rest as it is. Each `find` must occur exactly once (give enough of the lines around it), or set all. Edits apply in order, all or none. Prefer it to write_code for anything but a new file. Answers whether the file still parses.',
-    inputSchema: { fileId, edits: z.array(z.object({ find: z.string().min(1), replace: z.string(), all: z.boolean().default(false) }).strict()).min(1).max(100) },
-  }, async ({ fileId: id, edits }) => text(await session.edit(game => {
-    const file = fileOf(game, id);
-    let source = file.text.toString();
-    for (const [i, { find, replace, all }] of edits.entries()) {
-      const count = source.split(find).length - 1;
-      if (count === 0) throw new Error(`Edit ${i + 1}: not found in ${file.name}`);
-      if (count > 1 && !all) throw new Error(`Edit ${i + 1}: found ${count} times in ${file.name}; give more of it, or set all`);
-      source = source.split(find).join(replace);
-    }
-    codeText.parse(source);
-    game.setFileText(id, source);
-    return syntaxOf(source, file.name);
-  })));
+    description: 'Replace exact pieces of a Lua file in order, all or none. Each find must occur once unless all is set. Checks syntax. With preview=true returns a patchId for save_project and writes nothing.',
+    inputSchema: { fileId, edits: z.array(z.object({ find: z.string().min(1), replace: z.string(), all: z.boolean().default(false) }).strict()).min(1).max(100), preview: z.boolean().default(false) },
+  }, async ({ fileId: id, edits, preview }) => {
+    const prepare = (game: EditableGame) => {
+      const file = fileOf(game, id);
+      const before = file.text.toString();
+      let after = before;
+      for (const [i, { find, replace, all }] of edits.entries()) {
+        const parts = after.split(find), count = parts.length - 1;
+        if (count === 0) throw new Error(`Edit ${i + 1}: not found in ${file.name}`);
+        if (count > 1 && !all) throw new Error(`Edit ${i + 1}: found ${count} times in ${file.name}; give more of it, or set all`);
+        after = parts.join(replace);
+      }
+      codeText.parse(after);
+      return { before, after, ...syntaxOf(after, file.name) };
+    };
+    if (preview) return session.read('draft', (game, { revision }) => {
+      const { before, after, syntaxError } = prepare(game);
+      const patchId = before === after ? null : session.storePatch(revision, { kind: 'code', fileId: id, before, after });
+      return text({ fileId: id, revision, patchId, syntaxError });
+    });
+    return text(await session.edit(game => {
+      const { after, syntaxError } = prepare(game);
+      game.setFileText(id, after);
+      return { syntaxError };
+    }));
+  });
 
   server.registerTool('write_code', {
     description: 'Write a whole Lua file in the AI draft, or create one (name, else fileId, names it). Answers whether it parses.',
