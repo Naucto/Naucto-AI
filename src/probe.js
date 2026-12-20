@@ -3,16 +3,7 @@ globalThis.createProbe = (scenario = {}, profile = false) => {
   const { setup, watch = [], stopWhen, playtest } = scenario;
   const seed = scenario.seed ?? (playtest ? 1 : undefined);
   const { actions, interval = 12, assertions = [], progress = [], stuckFrames = 120, goal } = playtest ?? {};
-  const inspection = { afterInit: setup };
-  // Games often reseed from os.time during level loading. Bind the clock before any game tab runs.
-  if (seed !== undefined) inspection.beforeLoad = `
-math.randomseed(${seed})
-local realTime, frame = os.time, sys.frame
-os.time = function(t)
-  if t ~= nil then return realTime(t) end
-  return ${1704067200 + seed % 31536000} + frame() // 60
-end
-os.clock = function() return frame() / 60 end`;
+  const inspection = { afterInit: setup, seed };
 
   // Use one mutable hold in the engine's input list, even for long simulations. Keep one
   // release frame per interval so a repeated choice can generate a new press edge.

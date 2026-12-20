@@ -3,9 +3,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends chromium chromi
     && rm -rf /var/lib/apt/lists/*
 ENV NAUCTO_CHROMIUM=/usr/bin/chromium
 WORKDIR /app
-COPY package.json package-lock.json ./
-COPY vendor ./vendor
-RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY package.json package-lock.json .npmrc ./
+# The token reads @naucto/engine from GitHub Packages for this step only, never in a layer.
+RUN --mount=type=secret,id=npm_token,required=true \
+    NODE_AUTH_TOKEN=$(cat /run/secrets/npm_token) npm ci --ignore-scripts --no-audit --no-fund
 COPY tsconfig.json ./
 COPY src ./src
 ENV HOST=0.0.0.0

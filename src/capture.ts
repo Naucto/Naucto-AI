@@ -68,7 +68,7 @@ export async function captureGame(snapshot: string, options: {
     try {
       const page = await browser.newPage({ offline: true, serviceWorkers: 'block', acceptDownloads: false });
       await page.route('**/*', route => route.abort());
-      await page.addScriptTag({ path: fileURLToPath(import.meta.resolve('@naucto/engine/preview')) });
+      await page.addScriptTag({ path: fileURLToPath(import.meta.resolve('@naucto/engine/inspection/browser')) });
       if (scenario || profile) await page.addScriptTag({ path: fileURLToPath(new URL('./probe.js', import.meta.url)) });
       await page.addScriptTag({ path: fileURLToPath(new URL('./preview.js', import.meta.url)) });
       const selected = new Set(capture?.frames);

@@ -30,6 +30,6 @@ test('nothing here knows how a save is made', () => {
 
 test('the engine comes from the Frontend\'s package, and Yjs only through it', () => {
   const { dependencies } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { dependencies: Record<string, string> };
-  assert.match(dependencies['@naucto/engine']!, /^file:vendor\/naucto-engine-.*\.tgz$/);
+  assert.match(dependencies['@naucto/engine']!, /^\d+\.\d+\.\d+(-[\w.]+)?$/);
   assert.equal('yjs' in dependencies, false);
 });
