@@ -356,9 +356,12 @@ gets a new network ID. Its final state, frame count and console refer to the lat
 
 ### On your machine
 
-You need Node.js 22, and a Naucto Backend to talk to.
+You need Node.js 22, a Naucto Backend to talk to, and a GitHub token with `read:packages` (a
+classic personal access token is enough): npm reads `@naucto/engine` from the Frontend's GitHub
+Packages with it, through `.npmrc`.
 
 ```sh
+export NODE_AUTH_TOKEN=ghp_…                       # read:packages
 npm ci
 export NAUCTO_BACKEND_URL=https://api.naucto.net   # your Backend
 npm run login -- --name "Claude Code on my laptop" # shows a code to type on Naucto
@@ -425,7 +428,9 @@ omits request bodies, credentials, query strings and stack traces from these dia
 <details>
 <summary><b>Docker, tokens and other details</b></summary>
 
-- `docker compose up` runs the service alone (`NAUCTO_BACKEND_URL` then names the Backend).
+- `docker compose up` runs the service alone (`NAUCTO_BACKEND_URL` then names the Backend). Its build
+  reads `@naucto/engine` with `NODE_AUTH_TOKEN`, handed to `npm ci` as the `npm_token` build secret and
+  kept out of the image. A plain build: `docker build --secret id=npm_token,env=NODE_AUTH_TOKEN .`
   `docker compose -f docker-compose.yml -f docker-compose.backend.yml up` joins a Backend's network
   (`naucto`, or `NAUCTO_NETWORK`).
 - `npm run login` keeps an access token (one hour) and a refresh token in
@@ -593,15 +598,16 @@ flowchart TB
     R["/ai routes"] --> S3[(Bucket<br/>base and draft, as files)]
   end
   ENG --> ED
-  ENG -- packed in vendor/ --> T
+  ENG -- GitHub Packages --> T
   T --> R
   ED --> R
 ```
 
 **The logic is the engine's.** How a save is read, edited, compared, merged, played and run comes from the
-Frontend's engine, through `@naucto/engine/headless`, `/sound`, `/runtime`, `/preview` and `/docs`. This service adds
-what only an assistant needs. `test/boundary.test.ts` fails when a file here reaches into a document itself.
-Something missing is added to the engine, then packed again (see [`vendor/README.md`](vendor/README.md)).
+Frontend's engine, through `@naucto/engine/headless`, `/sound`, `/runtime`, `/inspection/browser` and `/docs`. This
+service adds what only an assistant needs. `test/boundary.test.ts` fails when a file here reaches into a document itself.
+Something missing is added to the engine in the Frontend: each merge to its `main` publishes `0.1.0-main.<run>` under the
+`next` tag, and `npm install @naucto/engine@<version>` here takes it.
 
 **The Backend never looks inside a save.** It keeps `base` and `draft`, checks revisions and hands out the
 latest user save. Its routes are in its OpenAPI document: `/ai/mcp/*` for this service,

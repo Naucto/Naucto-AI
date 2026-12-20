@@ -1,7 +1,9 @@
 # The shared Naucto AI service beside a Backend.
 services:
   naucto-ai:
-    build: .
+    build:
+      context: .
+      secrets: [npm_token]
     init: true
     security_opt:
       - seccomp=./docker/chromium-seccomp.json
@@ -25,6 +27,11 @@ services:
       # Checked every 2 s while starting, so a deployment waiting for healthy is not held 30 s.
       start_period: 30s
       start_interval: 2s
+
+# A token with read:packages, for npm ci to read @naucto/engine from GitHub Packages. Never in a layer.
+secrets:
+  npm_token:
+    environment: NODE_AUTH_TOKEN
 
 # Beside a Backend started from its own compose, join its network so http://backend:3000 resolves:
 #   docker compose -f docker-compose.yml -f docker-compose.backend.yml up

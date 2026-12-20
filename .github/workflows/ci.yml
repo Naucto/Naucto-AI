@@ -7,6 +7,8 @@ on:
 
 permissions:
   contents: read
+  # @naucto/engine is installed from the Frontend's GitHub Packages.
+  packages: read
 
 jobs:
   verify:
@@ -16,8 +18,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      # From the lockfile and nothing cached: a vendored engine that does not match it fails here.
+          registry-url: https://npm.pkg.github.com
+          scope: '@naucto'
       - run: npm ci --ignore-scripts --no-audit --no-fund
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - run: sudo apt-get install -y ffmpeg
       - run: npm run typecheck
       # Use the runner's installed Chrome so Ubuntu can apply its sandbox profile.
@@ -31,7 +36,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t naucto-ai .
+      - run: docker build --secret id=npm_token,env=NODE_AUTH_TOKEN -t naucto-ai .
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: The service answers, and a game runs apart from it
         run: |
           docker run -d --init --security-opt "seccomp=$PWD/docker/chromium-seccomp.json" --name ai -p 3100:3100 naucto-ai

@@ -2,16 +2,8 @@
 // no environment, no file system beyond the engine and a small heap, and killed by its parent when
 // it takes too long or too much memory.
 import './probe.js';
-import { createRequire } from 'node:module';
-
-// The Lua machine loads a terminal prompt for its `debug.debug`, which reaches for the host's
-// internals as it loads. Nobody is at a terminal here: it gets nothing instead.
-const require = createRequire(import.meta.url);
-const prompt = createRequire(require.resolve('fengari')).resolve('readline-sync');
-require.cache[prompt] = { id: prompt, filename: prompt, loaded: true, exports: { setDefaultOptions() {}, prompt: () => 'cont' } };
-
-const { openState } = await import('@naucto/engine/headless');
-const { runHeadless, runMultiplayer, startHeadless, STEP_MS } = await import('@naucto/engine/runtime');
+import { openState } from '@naucto/engine/headless';
+import { runHeadless, runMultiplayer, startHeadless, STEP_MS } from '@naucto/engine/runtime';
 
 const short = value => typeof value === 'string' && value.length > 300 ? `${value.slice(0, 300)}…` : value;
 
